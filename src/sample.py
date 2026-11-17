@@ -1,0 +1,363 @@
+import numpy as np
+import time
+import random
+import json
+import os
+import argparse
+import copy
+import pandas as pd
+import matplotlib.pyplot as plt
+import cv2
+from tqdm import tqdm
+
+# プロジェクトのルート（このファイルの1つ上）。出力先・入力画像の相対パスはここを基準にする
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+class triangleGA:
+    # Setting=[Name, MaxGeneration, Population, EliteCount, GenesShapeDimension, GenesColorDimension, w_aim, h_aim, ImgPath, ShapeNum]
+    def __init__(self, Setting):
+        self.Name = Setting[0]
+        self.MaxGeneration = Setting[1]
+        self.Population = Setting[2]
+        self.EliteCount = Setting[3]
+        self.GenesShapeDimension = Setting[4]
+        self.GenesColorDimension = Setting[5]
+        self.GenesDimension = self.GenesShapeDimension + self.GenesColorDimension
+        #画像サイズ
+        self.w_aim = Setting[6]
+        self.h_aim = Setting[7]
+        self.ImgPath = os.path.join(ROOT_DIR, Setting[8])  # 絶対パスならそのまま使われる
+        self.ShapeNum = Setting[9]
+        self.UsePrev = Setting[10]
+
+        self.OutDir = os.path.join(ROOT_DIR, "Out", self.Name)
+        if (os.path.exists(self.OutDir)):
+            with open(os.path.join(self.OutDir, "count.txt"), 'r') as fp:
+                self.count = int(fp.read())
+            prev_count = 0
+            with open(os.path.join(self.OutDir, str(self.count), "count.txt"), "r") as fp:
+                prev_count = int(fp.read())
+            with open(os.path.join(self.OutDir, str(self.count), str(prev_count)+".json"), "r") as fp:
+                self.json_loaded = json.load(fp)
+                self.TotalGen = self.json_loaded["TotalGen"]
+        else:
+            os.makedirs(self.OutDir, exist_ok=True)
+            self.count = 0
+            self.TotalGen = 0
+
+        print("\n GA start!! \n")
+
+
+    # GAを始める関数（というか、この中に処理ほとんど書いてるからmain関数みたいなもの？）
+    def Start_GA(self):
+        start = time.perf_counter()
+        # 現在の世代
+        self.generation = 1
+        # 世代の停滞値
+        self.Stagnation = 0
+        # 一番適応度の良い遺伝子の軌跡
+        top_genes_set = list()
+        print("------------------------ Aim Img ------------------------")
+        #画像読み込みと表示
+        self.img = cv2.imread(self.ImgPath)
+        if self.img is None:
+            raise FileNotFoundError("画像を読み込めません: " + self.ImgPath)
+        self.img = cv2.cvtColor(self.img, cv2.COLOR_BGR2RGB)
+        self.img = cv2.resize(self.img, (self.w_aim, self.h_aim))
+        print("---------------------------------------------------------")
+        print("------------------------ Initialize ------------------------")
+        #マスター画像
+        self.img_origin = np.ones((self.h_aim, self.w_aim, 3), np.uint8) * 128
+        if (self.UsePrev):
+            print("Loaded "+os.path.join(self.OutDir, str(self.count)))
+            img_tmp = copy.deepcopy(self.img_origin)
+            self.genes_set = list()
+            for i in range(self.ShapeNum):
+                gene_tmp = list()
+                for _ in range(self.Population):
+                    gene_tmp.append(copy.deepcopy(self.json_loaded["genes"][i]))
+                self.genes_set.append(gene_tmp)
+                img_tmp = self.make_triangle(img_tmp, self.json_loaded["genes"][i])
+            self.mutation((self.MaxGeneration-self.EliteCount)*0.7)
+            self.prev_fit = self.json_loaded["fitness"]
+            print("previous fitness: "+str(self.prev_fit))
+        else:
+            # 初期集団として遺伝子をランダムに作成。
+            self.genes_set = self.make_genes()
+            self.prev_fit = 0.0
+        print("------------------------------------------------------------")
+        while(True):
+            #　最大世代まで進むと終了
+            if self.generation > self.MaxGeneration:
+                break
+            else:
+                print("--------------------- New Gen Start ---------------------")
+                gen_start = time.perf_counter()
+                # 適応度の評価
+                evaluated_data = self.evaluate()
+                eval = time.perf_counter()
+                # 遺伝子ファイルと適応度を外部に出力
+                self.Out_data(evaluated_data)
+                out = time.perf_counter()
+                # 適応度の高い上位個体を保存
+                elite_genes = copy.deepcopy(self.Save_elite(evaluated_data))
+                save = time.perf_counter()
+                # 交叉させて新しい遺伝子の作成
+                self.genes_set = self.crossover(0)
+                cross = time.perf_counter()
+                # 突然変異を与えて解探索領域を広げる
+                self.mutation()
+                mut = time.perf_counter()
+                # エリート遺伝子を加える
+                for eli in elite_genes:
+                    for i in range(self.ShapeNum):
+                        self.genes_set[i].append(eli[i])
+                elite = time.perf_counter()
+                # 一番適応度の良い個体を保存
+                tmp_genes = list()
+                for i in range(self.ShapeNum):
+                    tmp_genes.append(elite_genes[0][i])
+                top_genes_set.append(tmp_genes)
+                self.generation +=1
+                gen_end = time.perf_counter()
+                print()
+                print(f"Stagnation: {self.Stagnation}")
+                print()
+                print(f'eval: {eval - gen_start}')
+                print(f'out: {out - eval}')
+                print(f'save: {save - out}')
+                print(f'cross: {cross - save}')
+                print(f'mutation: {mut - cross}')
+                print(f'elite: {elite - mut}')
+                print()
+                print(f"実行時間: {gen_end - gen_start}")
+                print(f"合計実行時間: {gen_end - start}")
+                print("--------------------- This Gen Ended ---------------------")
+
+
+    # 遺伝子をランダムに作成。一つの個体に対してself.GenesDimensionの数だけ次元を広げる
+    def make_genes(self):
+        print("random making of new genes...")
+        genes_set = list()
+        genes = list()
+        tmp = list()
+        for shape in range(self.ShapeNum):
+            for child in range(self.Population):
+                for _ in range(self.GenesDimension):
+                    tmp.append(random.random())
+                genes.append(tmp)
+                tmp = list()
+            genes_set.append(genes)
+            genes = list()
+        print("completed!")
+        return genes_set
+
+    def show_best_gene(self, best_genes, best_img):
+        diff = np.power((self.img - best_img), 2)
+        diff = np.sqrt(np.mean(diff))
+        best_fitness = 1/(diff+1)
+        print("fitness = "+str(best_fitness))
+
+        path = os.path.join(self.OutDir, str(self.count+1))
+        if self.generation == 1:
+            os.makedirs(path, exist_ok=True)
+            with open(os.path.join(self.OutDir, "count.txt"), "w") as fp:
+                fp.write(str(self.count+1))
+        # MaxGeneration/10 世代ごと（と最終世代）に三角近似画像を保存
+        save_interval = max(1, self.MaxGeneration // 10)
+        if self.generation % save_interval == 0 or self.generation == self.MaxGeneration:
+            img_path = os.path.join(path, str(self.generation)+".png")
+            cv2.imwrite(img_path, cv2.cvtColor(np.clip(best_img, 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR))
+            print("saved: "+img_path)
+        json_dict = self.make_json(best_genes, best_fitness, diff)
+        with open(os.path.join(path, str(self.generation)+'.json'), 'w') as fp:
+            json.dump(json_dict, fp, indent=4)
+        with open(os.path.join(path, "count.txt"), "w") as fp:
+            fp.write(str(self.generation))
+
+        if (best_fitness > self.prev_fit):
+            print(f"fitness IMPROVED by {best_fitness - self.prev_fit}")
+            self.prev_fit = best_fitness
+            self.Stagnation = 0
+        elif (best_fitness < self.prev_fit):
+            print(f"fitness decreased by {self.prev_fit - best_fitness}")
+            self.prev_fit = best_fitness
+            self.Stagnation = 0
+        else:
+            self.Stagnation += 1
+
+        print()
+        print("generation: "+str(self.generation)+" / "+str(self.MaxGeneration))
+
+
+    def make_json(self, best_genes, best_fitness, diff):
+        jd = dict()
+        jd["fitness"] = best_fitness
+        jd["diff"] = diff
+        jd["genes"] = best_genes
+        jd["MaxGeneration"] = self.MaxGeneration
+        jd["Population"] = self.Population
+        jd["EliteCount"] = self.EliteCount
+        jd["GenesShapeDimension"] = self.GenesShapeDimension
+        jd["GenesColorDimension"] = self.GenesColorDimension
+        jd["GenesDimension"] = self.GenesDimension
+        jd["w_aim"] = self.w_aim
+        jd["h_aim"] = self.h_aim
+        jd["ShapeNum"] = self.ShapeNum
+        jd["TotalGen"] = self.TotalGen + self.generation
+        return jd
+
+
+    # 遺伝子の評価
+    def evaluate(self):
+        img_tmp = copy.deepcopy(self.img_origin)
+        # evaluated_data = [[[1st diff, idx], [2nd diff, idx], ...], ...]
+        evaluated_data = list()
+        for shape in tqdm(range(self.ShapeNum)):
+            diff_list = self.eval_func(self.genes_set[shape], img_tmp)
+            evaluated_data.append(diff_list)
+            img_tmp = self.make_triangle(img_tmp, self.genes_set[shape][int(diff_list[0][1])])
+        best_gene = list()
+        for i in range(self.ShapeNum):
+            best_gene.append(self.genes_set[i][int(evaluated_data[i][0][1])])
+        self.show_best_gene(best_gene, img_tmp)
+        return evaluated_data
+
+
+    # evaluateの補助関数
+    # 目標値との差分を計算
+    def eval_func(self, genes, img_origin):
+        # diff_list = [[diff, idx], ...]
+        diff_list = list()
+        for i in range(self.Population):
+            img_tmp = self.make_triangle(img_origin, genes[i])
+            diff = (self.img - img_tmp)**2
+            diff = np.mean(diff)**0.5
+            diff_list.append([diff, i])
+        # diffが小さい順にソート
+        diff_list.sort()
+        return diff_list
+
+
+    def make_triangle(self, img_origin, genes):
+        img_tmp = copy.deepcopy(img_origin)
+        
+        points = np.array([genes[0]*self.w_aim, genes[1]*self.h_aim, (genes[2]-0.5)*self.w_aim, (genes[3]-0.5)*self.h_aim, (genes[4]-0.5)*self.w_aim, (genes[5]-0.5)*self.h_aim])
+        colors = np.array([genes[6]*256, genes[7]*256, genes[8]*256])
+        colors = colors.astype(int)
+
+        tmp = self.triangle(img_tmp, points, colors)
+        img_tmp = 0.5*tmp + 0.5*img_tmp 
+        img_tmp = img_tmp.astype(int)
+
+        return img_tmp
+
+
+    def triangle(self, img_tmp, points, colors):
+        points = points.astype(int)
+        tmp = copy.deepcopy(img_tmp)
+        tmp = tmp.astype(np.uint8)
+        pts = np.array([[points[0], points[1]], [points[0]+points[2], points[1]+points[3]], [points[0]+points[4], points[1]+points[5]]])
+        cv2.fillConvexPoly(tmp, points=pts, color=(int(colors[0]), int(colors[1]), int(colors[2])))
+
+        return tmp
+    
+
+    # genesデータや適応度などを外部ファイルに出力
+    def Out_data(self, evaluated_data):
+        path = os.path.join(self.OutDir, str(self.count+1), "diff")
+        file_path = os.path.join(path, str(self.generation) + ".diff")
+        if self.generation == 1:
+            os.makedirs(path, exist_ok=True)
+        # 適応度の出力（並び替え後）,csvと同じカンマ区切り
+        with open(file_path, "w") as file:
+            for item in evaluated_data:
+                print(str(item[0][1]) +","+ str(item[0][0]), file=file)
+
+
+    # 適応度の高い上位個体を保存
+    def Save_elite(self, evaluated_data):
+        elite_genes = list()
+        evaluated_data = np.array(evaluated_data)
+        # eliteの数だけ上から抽出
+        g_set = np.array(self.genes_set)
+        tmp_genes = list()
+        for elite in range(self.EliteCount):
+            tmp_genes = list()
+            for i in range(self.ShapeNum):
+                tmp_genes.append(g_set[i][int(evaluated_data[i][elite][1])].tolist())
+            elite_genes.append(tmp_genes)
+        return elite_genes
+
+
+    def crossover(self, method):
+        new_genes = list()
+        for shape in range(self.ShapeNum):
+            new_genes.append(list())
+            for child in range(self.Population - self.EliteCount):
+                new_genes[shape].append(self.genes_set[shape][child])
+
+        if method==0:
+            probability = (1 - (self.generation / self.MaxGeneration)**2)*0.5 
+            for shape in range(self.ShapeNum):
+                for child in range(self.Population - self.EliteCount):
+                    for dim in range(self.GenesDimension):
+                        Fate_random = random.uniform(0,1)
+                        if Fate_random <= probability:
+                            idx = int(self.Population*Fate_random**2)
+                            new_genes[shape][child][dim] = self.genes_set[shape][idx][dim]
+        return new_genes
+
+
+    def mutation(self, Stagnation=-1):
+        probability = (1 - (self.generation / self.MaxGeneration)**2)*0.5                          #突然変異をする確率
+        if Stagnation == -1:
+            serious_rate = self.Stagnation/(self.MaxGeneration - self.EliteCount)+0.2   # 停滞が大きくなれば突然変異する可能性も上げる
+        else:
+            serious_rate = Stagnation/(self.MaxGeneration - self.EliteCount)+0.2   # 停滞が大きくなれば突然変異する可能性も上げる
+        serious_count = int(len(self.genes_set[0])*serious_rate)        # genes配列の大きさを掛けることで、配列のどこまでを突然変異与えるのか調整
+        for shape in range(self.ShapeNum):
+            for child in range(serious_count):
+                for dim in range(self.GenesDimension):
+                    Fate_random = random.uniform(0,1)      # 0~1の乱数を取得
+                    if Fate_random <= probability:
+                        self.genes_set[shape][child][dim] += random.random() # 0~1の乱数を付与
+                        self.genes_set[shape][child][dim] %= 1 # 1未満の値を取得 
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="sample",
+        description="三角形の重ね合わせで画像を近似するGA",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument("--name", default="Sample", help="出力先 Out/<name>/ の名前")
+    parser.add_argument("--img", default="img/pearl_earring.jpg", help="目標画像のパス（相対パスはプロジェクトルート基準）")
+    parser.add_argument("-g", "--max-generation", type=int, default=100, help="最大世代数")
+    parser.add_argument("-p", "--population", type=int, default=50, help="1図形あたりの個体数")
+    parser.add_argument("-e", "--elite-count", type=int, default=10, help="エリートとして残す個体数")
+    parser.add_argument("-s", "--shape-num", type=int, default=100, help="重ねる三角形の数")
+    parser.add_argument("--width", type=int, default=100, help="近似画像の幅")
+    parser.add_argument("--height", type=int, default=100, help="近似画像の高さ")
+    parser.add_argument("--use-prev", action="store_true", help="前回の結果（Out/<name>/）から再開する")
+    args = parser.parse_args(argv)
+
+    if args.elite_count >= args.population:
+        parser.error("--elite-count は --population より小さくしてください")
+    if args.elite_count >= args.max_generation:
+        parser.error("--elite-count は --max-generation より小さくしてください")
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    # Setting=[Name, MaxGeneration, Population, EliteCount, GenesShapeDimension, GenesColorDimension, w_aim, h_aim, ImgPath, ShapeNum, UsePrev]
+    # GenesShapeDimension(6)とGenesColorDimension(3)は make_triangle の実装に依存するので固定
+    Setting = [args.name, args.max_generation, args.population, args.elite_count, 6, 3,
+               args.width, args.height, args.img, args.shape_num, args.use_prev]
+    triangle_ga = triangleGA(Setting)
+    triangle_ga.Start_GA()
+
+
+if __name__ == "__main__":
+    main()
