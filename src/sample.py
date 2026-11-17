@@ -10,12 +10,46 @@ import matplotlib.pyplot as plt
 import cv2
 from tqdm import tqdm
 
-# プロジェクトのルート（このファイルの1つ上）。出力先・入力画像の相対パスはここを基準にする
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+
+def loss_rmse(target, approx):
+    """平均2乗誤差の平方根（従来の評価）"""
+    d = target.astype(np.float64) - approx.astype(np.float64)
+    return float(np.sqrt(np.mean(d ** 2)))
+
+
+def loss_mse(target, approx):
+    """2乗誤差（平均2乗誤差）"""
+    d = target.astype(np.float64) - approx.astype(np.float64)
+    return float(np.mean(d ** 2))
+
+
+def loss_mae(target, approx):
+    """絶対値誤差（平均絶対誤差）"""
+    d = target.astype(np.float64) - approx.astype(np.float64)
+    return float(np.mean(np.abs(d)))
+
+
+LOSS_FUNCTIONS = {
+    "rmse": loss_rmse,
+    "mse": loss_mse,
+    "mae": loss_mae,
+}
+
+
 class triangleGA:
-    # Setting=[Name, MaxGeneration, Population, EliteCount, GenesShapeDimension, GenesColorDimension, w_aim, h_aim, ImgPath, ShapeNum]
-    def __init__(self, Setting):
+    # Setting=[Name, MaxGeneration, Population, EliteCount, GenesShapeDimension, GenesColorDimension, w_aim, h_aim, ImgPath, ShapeNum, UsePrev]
+    # loss: LOSS_FUNCTIONS のキー（"rmse", "mse", "mae"）か、(target, approx) -> float の関数
+    def __init__(self, Setting, loss="rmse"):
+        if callable(loss):
+            self.loss_func = loss
+            self.LossName = getattr(loss, "__name__", "custom")
+        else:
+            if loss not in LOSS_FUNCTIONS:
+                raise ValueError(f"未知の目的関数です: {loss}（選択肢: {', '.join(LOSS_FUNCTIONS)}）")
+            self.loss_func = LOSS_FUNCTIONS[loss]
+            self.LossName = loss
         self.Name = Setting[0]
         self.MaxGeneration = Setting[1]
         self.Population = Setting[2]
@@ -79,8 +113,9 @@ class triangleGA:
                 self.genes_set.append(gene_tmp)
                 img_tmp = self.make_triangle(img_tmp, self.json_loaded["genes"][i])
             self.mutation((self.MaxGeneration-self.EliteCount)*0.7)
-            self.prev_fit = self.json_loaded["fitness"]
-            print("previous fitness: "+str(self.prev_fit))
+            # 前回と目的関数が違っても比較できるよう、今の目的関数で適応度を計算し直す
+            self.prev_fit = 1/(self.loss_func(self.img, img_tmp)+1)
+            print("previous fitness ("+self.LossName+"): "+str(self.prev_fit))
         else:
             # 初期集団として遺伝子をランダムに作成。
             self.genes_set = self.make_genes()
@@ -153,8 +188,7 @@ class triangleGA:
         return genes_set
 
     def show_best_gene(self, best_genes, best_img):
-        diff = np.power((self.img - best_img), 2)
-        diff = np.sqrt(np.mean(diff))
+        diff = self.loss_func(self.img, best_img)
         best_fitness = 1/(diff+1)
         print("fitness = "+str(best_fitness))
 
@@ -194,6 +228,7 @@ class triangleGA:
         jd = dict()
         jd["fitness"] = best_fitness
         jd["diff"] = diff
+        jd["loss"] = self.LossName
         jd["genes"] = best_genes
         jd["MaxGeneration"] = self.MaxGeneration
         jd["Population"] = self.Population
@@ -231,8 +266,7 @@ class triangleGA:
         diff_list = list()
         for i in range(self.Population):
             img_tmp = self.make_triangle(img_origin, genes[i])
-            diff = (self.img - img_tmp)**2
-            diff = np.mean(diff)**0.5
+            diff = self.loss_func(self.img, img_tmp)
             diff_list.append([diff, i])
         # diffが小さい順にソート
         diff_list.sort()
@@ -339,6 +373,8 @@ def parse_args(argv=None):
     parser.add_argument("-s", "--shape-num", type=int, default=100, help="重ねる三角形の数")
     parser.add_argument("--width", type=int, default=100, help="近似画像の幅")
     parser.add_argument("--height", type=int, default=100, help="近似画像の高さ")
+    parser.add_argument("-l", "--loss", choices=list(LOSS_FUNCTIONS), default="rmse",
+                        help="目的関数（rmse: 2乗誤差の平方根 / mse: 2乗誤差 / mae: 絶対値誤差）")
     parser.add_argument("--use-prev", action="store_true", help="前回の結果（Out/<name>/）から再開する")
     args = parser.parse_args(argv)
 
@@ -355,7 +391,7 @@ def main(argv=None):
     # GenesShapeDimension(6)とGenesColorDimension(3)は make_triangle の実装に依存するので固定
     Setting = [args.name, args.max_generation, args.population, args.elite_count, 6, 3,
                args.width, args.height, args.img, args.shape_num, args.use_prev]
-    triangle_ga = triangleGA(Setting)
+    triangle_ga = triangleGA(Setting, loss=args.loss)
     triangle_ga.Start_GA()
 
 
