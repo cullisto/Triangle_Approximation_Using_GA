@@ -10,12 +10,61 @@ import matplotlib.pyplot as plt
 import cv2
 from tqdm import tqdm
 
-# プロジェクトのルート（このファイルの1つ上）。出力先・入力画像の相対パスはここを基準にする
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+
+def loss_rmse(target, approx):
+    """平均2乗誤差の平方根（従来の評価）"""
+    d = target.astype(np.float64) - approx.astype(np.float64)
+    return float(np.sqrt(np.mean(d ** 2)))
+
+
+def loss_mse(target, approx):
+    """2乗誤差（平均2乗誤差）"""
+    d = target.astype(np.float64) - approx.astype(np.float64)
+    return float(np.mean(d ** 2))
+
+
+def loss_mae(target, approx):
+    """絶対値誤差（平均絶対誤差）"""
+    d = target.astype(np.float64) - approx.astype(np.float64)
+    return float(np.mean(np.abs(d)))
+
+
+LOSS_FUNCTIONS = {
+    "rmse": loss_rmse,
+    "mse": loss_mse,
+    "mae": loss_mae,
+}
+
+OBJECTIVE_NAMES = [*LOSS_FUNCTIONS, "lpips"]
+
+
+def create_loss(name, device="auto", net="alex", batch_size=50, threads=4):
+    if name == "lpips":
+        from lpips_loss import LPIPSLoss
+        return LPIPSLoss(device=device, net=net, batch_size=batch_size, threads=threads)
+    return LOSS_FUNCTIONS[name]
+
+
 class triangleGA:
-    # Setting=[Name, MaxGeneration, Population, EliteCount, GenesShapeDimension, GenesColorDimension, w_aim, h_aim, ImgPath, ShapeNum]
-    def __init__(self, Setting):
+    # Setting=[Name, MaxGeneration, Population, EliteCount, GenesShapeDimension, GenesColorDimension, w_aim, h_aim, ImgPath, ShapeNum, UsePrev]
+    # loss: LOSS_FUNCTIONS のキー（"rmse", "mse", "mae"）か、(target, approx) -> float の関数
+    def __init__(self, Setting, loss="rmse", seed=None, output_root=None):
+        self.Seed = seed
+        if seed is not None:
+            random.seed(seed)
+            np.random.seed(seed)
+        if isinstance(loss, str) and loss == "lpips":
+            loss = create_loss(loss)
+        if callable(loss):
+            self.loss_func = loss
+            self.LossName = getattr(loss, "__name__", "custom")
+        else:
+            if loss not in LOSS_FUNCTIONS:
+                raise ValueError(f"未知の目的関数です: {loss}（選択肢: {', '.join(LOSS_FUNCTIONS)}）")
+            self.loss_func = LOSS_FUNCTIONS[loss]
+            self.LossName = loss
         self.Name = Setting[0]
         self.MaxGeneration = Setting[1]
         self.Population = Setting[2]
@@ -30,7 +79,7 @@ class triangleGA:
         self.ShapeNum = Setting[9]
         self.UsePrev = Setting[10]
 
-        self.OutDir = os.path.join(ROOT_DIR, "Out", self.Name)
+        self.OutDir = os.path.join(output_root or os.path.join(ROOT_DIR, "Out"), self.Name)
         if (os.path.exists(self.OutDir)):
             with open(os.path.join(self.OutDir, "count.txt"), 'r') as fp:
                 self.count = int(fp.read())
@@ -39,11 +88,14 @@ class triangleGA:
                 prev_count = int(fp.read())
             with open(os.path.join(self.OutDir, str(self.count), str(prev_count)+".json"), "r") as fp:
                 self.json_loaded = json.load(fp)
-                self.TotalGen = self.json_loaded["TotalGen"]
+                self.TotalGen = self.json_loaded["TotalGen"] if self.UsePrev else 0
         else:
             os.makedirs(self.OutDir, exist_ok=True)
             self.count = 0
             self.TotalGen = 0
+
+        if self.UsePrev and not hasattr(self, "json_loaded"):
+            raise FileNotFoundError("再開する結果がありません: " + self.OutDir)
 
         print("\n GA start!! \n")
 
@@ -79,8 +131,9 @@ class triangleGA:
                 self.genes_set.append(gene_tmp)
                 img_tmp = self.make_triangle(img_tmp, self.json_loaded["genes"][i])
             self.mutation((self.MaxGeneration-self.EliteCount)*0.7)
-            self.prev_fit = self.json_loaded["fitness"]
-            print("previous fitness: "+str(self.prev_fit))
+            # 前回と目的関数が違っても比較できるよう、今の目的関数で適応度を計算し直す
+            self.prev_fit = 1/(self.loss_func(self.img, img_tmp)+1)
+            print("previous fitness ("+self.LossName+"): "+str(self.prev_fit))
         else:
             # 初期集団として遺伝子をランダムに作成。
             self.genes_set = self.make_genes()
@@ -153,8 +206,7 @@ class triangleGA:
         return genes_set
 
     def show_best_gene(self, best_genes, best_img):
-        diff = np.power((self.img - best_img), 2)
-        diff = np.sqrt(np.mean(diff))
+        diff = self.loss_func(self.img, best_img)
         best_fitness = 1/(diff+1)
         print("fitness = "+str(best_fitness))
 
@@ -194,6 +246,11 @@ class triangleGA:
         jd = dict()
         jd["fitness"] = best_fitness
         jd["diff"] = diff
+        jd["loss"] = self.LossName
+        jd["loss_metadata"] = getattr(self.loss_func, "metadata", None)
+        jd["seed"] = self.Seed
+        jd["image_path"] = self.ImgPath
+        jd["use_prev"] = self.UsePrev
         jd["genes"] = best_genes
         jd["MaxGeneration"] = self.MaxGeneration
         jd["Population"] = self.Population
@@ -228,11 +285,16 @@ class triangleGA:
     # 目標値との差分を計算
     def eval_func(self, genes, img_origin):
         # diff_list = [[diff, idx], ...]
+        if hasattr(self.loss_func, "batch"):
+            images = np.stack([self.make_triangle(img_origin, genes[i]) for i in range(self.Population)])
+            scores = np.asarray(self.loss_func.batch(self.img, images))
+            if scores.shape != (self.Population,) or not np.isfinite(scores).all():
+                raise ValueError("目的関数のバッチ評価が不正な値を返しました")
+            return sorted([[float(score), i] for i, score in enumerate(scores)])
         diff_list = list()
         for i in range(self.Population):
             img_tmp = self.make_triangle(img_origin, genes[i])
-            diff = (self.img - img_tmp)**2
-            diff = np.mean(diff)**0.5
+            diff = self.loss_func(self.img, img_tmp)
             diff_list.append([diff, i])
         # diffが小さい順にソート
         diff_list.sort()
@@ -339,9 +401,27 @@ def parse_args(argv=None):
     parser.add_argument("-s", "--shape-num", type=int, default=100, help="重ねる三角形の数")
     parser.add_argument("--width", type=int, default=100, help="近似画像の幅")
     parser.add_argument("--height", type=int, default=100, help="近似画像の高さ")
+    parser.add_argument("-l", "--loss", choices=OBJECTIVE_NAMES, default="rmse",
+                        help="目的関数（rmse / mse / mae / lpips: 学習済み知覚距離）")
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto", help="LPIPSの実行デバイス")
+    parser.add_argument("--lpips-net", choices=["alex", "vgg", "squeeze"], default="alex")
+    parser.add_argument("--lpips-batch-size", type=int, default=50)
+    parser.add_argument("--torch-threads", type=int, default=4)
     parser.add_argument("--use-prev", action="store_true", help="前回の結果（Out/<name>/）から再開する")
+    parser.add_argument("--seed", type=int, help="乱数シード（指定すると同じ条件で再現可能）")
+    parser.add_argument("--output-root", help="出力ルート（省略時は Out/）")
     args = parser.parse_args(argv)
 
+    if min(args.max_generation, args.population, args.shape_num, args.width, args.height) <= 0:
+        parser.error("世代数・個体数・三角形数・画像サイズは正の整数にしてください")
+    if args.elite_count < 1:
+        parser.error("--elite-count は1以上にしてください")
+    if args.seed is not None and not 0 <= args.seed < 2**32:
+        parser.error("--seed は0以上2**32未満にしてください")
+    if args.lpips_batch_size < 1 or args.torch_threads < 1:
+        parser.error("LPIPSのバッチサイズとスレッド数は正の整数にしてください")
+    if args.loss == "lpips" and min(args.width, args.height) < 64:
+        parser.error("LPIPSでは画像の幅・高さを64以上にしてください")
     if args.elite_count >= args.population:
         parser.error("--elite-count は --population より小さくしてください")
     if args.elite_count >= args.max_generation:
@@ -355,7 +435,10 @@ def main(argv=None):
     # GenesShapeDimension(6)とGenesColorDimension(3)は make_triangle の実装に依存するので固定
     Setting = [args.name, args.max_generation, args.population, args.elite_count, 6, 3,
                args.width, args.height, args.img, args.shape_num, args.use_prev]
-    triangle_ga = triangleGA(Setting)
+    output_root = os.path.join(ROOT_DIR, args.output_root) if args.output_root else None
+    loss = create_loss(args.loss, device=args.device, net=args.lpips_net,
+                       batch_size=args.lpips_batch_size, threads=args.torch_threads) if args.loss == "lpips" else args.loss
+    triangle_ga = triangleGA(Setting, loss=loss, seed=args.seed, output_root=output_root)
     triangle_ga.Start_GA()
 
 

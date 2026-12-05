@@ -1,0 +1,240 @@
+# 三角形による画像近似
+
+半透明（不透明度0.5）の三角形を重ね、遺伝的アルゴリズム（GA）で目標画像を近似します。
+現在の目的関数は RMSE・MSE・MAE です。
+追加の任意依存を導入すると、学習済みLPIPS v0.1も目的関数として使えます。
+
+## 実行
+
+Python 3.14 以上と `uv` を使用します。
+
+```powershell
+uv sync
+uv run sample --img img/pearl_earring.jpg --loss mae --seed 0 --name PearlMAE
+```
+
+標準条件は100世代、各三角形の候補50個、エリート10個、三角形100枚、画像100×100画素です。
+`--use-prev` で同じ名前の直近結果を初期解として再探索できます。
+これは乱数状態・集団全体を復元する厳密な中断再開ではありません。
+新規実行では `TotalGen` を0から数えます。
+
+## 目的関数と乱数シードの比較
+
+```powershell
+uv run experiment
+```
+
+既存の仮想環境を使い、パッケージを再インストールせず直接実行する場合：
+
+```powershell
+.\.venv\Scripts\python.exe src/experiment.py
+```
+
+同梱2画像 × 3目的関数 × 3シード（0・1・2）の18実験を3プロセスで実行します。
+各実験は前回結果を使わず、PythonとNumPyの乱数シードを設定して開始します。
+同一シードの初期集団と探索予算を揃え、既存GAの探索手順をそのまま比較します。
+
+```powershell
+uv run experiment --images img/pearl_earring.jpg --seeds 0 1 2 3 4 --workers 3 --output Out/experiments/pearl_5seeds
+```
+
+`-g/--generations`、`-p/--population`、`-e/--elite-count`、`-s/--shapes`、
+`--width`、`--height`、`--losses` で条件を変更できます。
+`--output` を省略すると `Out/experiments/<実行日時>/` を作成します。
+既存ディレクトリへの上書きは拒否します。`Out/` はGit管理対象外です。
+
+出力ファイル：
+
+- `manifest.json`：条件、画像とソースのSHA-256、ライブラリのバージョン、実行状態。
+- `source/`：実行時のソースのコピー。
+- `report_source/`：集計を再生成した場合のソースのコピー（元の実行時ソースは保持）。
+- `summary.csv`：各実験の探索中最良解と最終世代、それぞれのRMSE・MSE・MAE。
+- `aggregate.csv`：画像・目的関数ごとの平均、標本標準偏差、最小・最大。
+- `comparison_<画像>_best.png` / `comparison_<画像>_final.png`：目的関数×シードの比較画像。
+- `convergence_<画像>.png`：探索中最良値（実線）と各世代の値（薄線）。縦軸は各目的関数の単位。
+- `rmse_mse_checks.json`：同一シードのMSE／RMSEについて、全世代の遺伝子一致と数値関係を検証。
+- `progress.json`：完了した実験と失敗の情報。失敗時は各実験の `run.log` を確認。
+- `runs/<画像>/<目的関数>/seed_<値>/`：最良解・最終解の画像と遺伝子、世代履歴、実行ログ。
+- `raw/`：既存GAが出力する全世代のJSON・定期画像・図形ごとの誤差。
+
+GAを再実行せず、完了済みの実験から集計と図だけを再生成できます。
+
+```powershell
+.\.venv\Scripts\python.exe src/experiment.py --report-only Out/experiments/baseline_20261204
+```
+
+### 結果の読み方
+
+ここでの「最良解」は指定した探索予算内で見つかった最小値であり、大域的最適解を保証しません。
+既存GAでは前世代より悪化することがあるため、最終世代と探索中最良解を区別します。
+MSEとRMSEは単調変換の関係なので候補の順位が同じです。通常は同一シードで同じ解になります。
+独立した2種類の評価基準としては数えず、MAEとの差とシード間のばらつきを確認してください。
+生のMSEとRMSEの数値を直接比較せず、`summary.csv` の共通指標を使います。
+
+まだ人間による評価は収集していません。数値の小ささと人間の知覚的な類似度・美的好みが
+一致するかは、この実験だけでは判断できません。比較画像はその後の人手評価の材料になります。
+
+## 検証
+
+```powershell
+uv run python -m unittest discover -s tests -v
+```
+
+同一シードの再現性、MSE／RMSEの解の一致、異なるシードの多様性、保存遺伝子からの
+再描画と指標の整合性、最良解の抽出、集計・図の生成、新規実行と再開の世代数を検証します。
+
+実装とCLIの入口は `src/sample.py` と `src/experiment.py` です。
+`src/sample.ipynb` とルートの `main.py` は今回の実験には使用しません。
+
+## LPIPSの推論速度とGPU
+
+学習済みAlexNet版LPIPS v0.1を固定し、参照画像との知覚的な近さを評価します。
+美的な好ましさは評価しません。学習・逆伝播は行わず、`eval()` と `inference_mode()` を使います。
+参照画像の特徴をキャッシュし、同じ三角形の候補をまとめて推論します。
+入力は100×100画素のRGBを[-1,1]へ変換し、224×224などへのリサイズは行いません。
+LPIPSでの実験では、このプロジェクトのCLIは幅・高さ64以上を要求します。
+
+候補評価数は標準条件で **100世代 × 100三角形 × 50候補 = 50万件／実験** です。
+各三角形の候補50件はまとめられますが、次の三角形は前の選択結果に依存するので順次評価します。
+CPUでも実行できます。GPUの要否は、候補50件の実測時間と必要な実験数から判断してください。
+
+### ローカルCPUの導入と計測
+
+PyTorchのCPU/CUDAビルドは実行環境に合わせて選びます。
+この作業環境ではCPU版を次のコマンドで導入しました。
+
+```powershell
+uv --cache-dir Out/uv-cache pip install --python .venv/Scripts/python.exe torch torchvision --index-url https://download.pytorch.org/whl/cpu
+uv --cache-dir Out/uv-cache pip install --python .venv/Scripts/python.exe lpips
+.\.venv\Scripts\python.exe src/benchmark_lpips.py --device cpu --repeats 20 --warmup 3
+```
+
+プロジェクトの任意依存としては `uv sync --extra perceptual` でも導入できます。
+CUDAを使うにはCUDA対応PyTorchが必要です。CPU版で `torch.cuda.is_available()` がFalseでも、
+PCにGPUが存在しないことは意味しません。
+対応ビルドの選択は [PyTorch公式](https://pytorch.org/get-started/locally/) を参照してください。
+
+初回はImageNetのAlexNet重み（約233MiB）を `Out/model-cache/` に取得します。
+ベンチマークは初回取得・読み込み・参照特徴の準備を定常推論から除外し、ウォームアップ後の中央値・最小・最大をJSONに保存します。
+GPUでは計時前後に同期し、割り当てメモリのピークも記録します。
+バッチサイズ1・10・50それぞれで、推論だけと三角形描画を含む時間を測ります。
+100世代換算には交叉・突然変異・最良画像の再評価・ログ・ファイル出力などを含めないため、完走時間そのものではありません。
+
+2026-12-04のローカルCPU実測（AlexNet、float32、4スレッド、100×100）：
+
+| 推論バッチ | 50候補の評価中央値（20回） | 描画込み100世代換算 |
+| --- | ---: | ---: |
+| 1 | 約394ms | 約74分 |
+| 10 | 約147ms | 約27分 |
+| 50 | 約122ms | 約23分 |
+
+別の5回計測ではバッチ50で約76ms、描画込み約14分換算でした。
+負荷や実行時の状態による変動があるため、利用する環境で再計測してください。
+記録は `Out/benchmarks/lpips_cpu_alex_20261204*.json` にあります。GPU速度は未測定です。
+実際のGAでも、少女・シード0・10世代・三角形100枚・集団50・エリート5・CPUで試走しました。
+ワーカー内のモデル初期化と探索等を含めて約147秒で、100世代への単純換算は約25分です。
+100世代は未完走です。結果は `Out/experiments/lpips_cpu_pilot_20261204/` に保存しています。
+
+### GAでの実行
+
+10世代の動作・時間確認（探索予算が違うので100世代の既存結果との優劣比較には使いません）：
+
+```powershell
+.\.venv\Scripts\python.exe src/sample.py --loss lpips --device cpu --seed 0 --name LPIPSTrial -g 10 -e 5
+```
+
+同じ探索予算でRMSE・MAE・LPIPSを比較する場合：
+
+```powershell
+.\.venv\Scripts\python.exe src/experiment.py --losses rmse mae lpips --seeds 0 1 2 --device auto --workers 1
+```
+
+LPIPSを含む実験は全目的関数の最良解・最終解に同じLPIPSのスコアも付けます。
+LPIPS選択時の標準ワーカー数は1で、モデルの重複とGPU競合を避けます。
+`--lpips-net alex`、`--lpips-batch-size 50`、`--torch-threads 4` が標準です。
+モデル・バージョン・実行デバイス・バッチサイズは結果に保存します。
+CPU/GPU間でのビット単位の一致は保証せず、比較実験では設定を揃えてください。
+公式forwardとキャッシュ実装の一致、バッチ分割、参照画像変更、GAの保存・再評価をテストします。
+
+### Colab
+
+`notebooks/lpips_colab.ipynb` をColabにアップロードすると、ソースと同梱画像を展開できます。
+GPUランタイムを選び、上から実行してください。Colabの既存PyTorchを使い、プロジェクト全体のPython要件で環境を作り直す必要はありません。
+
+1. CPU／利用可能ならGPUのベンチマークを実行。
+2. 必要なら `RUN_PILOT = True` で10世代の試走。
+3. 計測結果を見て `RUN_FULL = True` で2画像×3目的関数×3シードの18条件を実行。
+4. 結果をZIPでダウンロード。
+
+GPUの機種や利用時間は保証されません（[Colab FAQ](https://research.google.com/colaboratory/faq.html)）。
+Colabランタイムの消去に備え、必要な結果を保存してください。
+ノートブック内蔵のソースを更新するには次を実行します。
+
+```powershell
+.\.venv\Scripts\python.exe scripts/build_colab_notebook.py
+```
+
+LPIPSで良い数値を得ることと、人間が近いと感じることは別途検証します。
+同じ予算で生成した結果について、指標名を伏せた参照画像とA/Bの比較評価を次の段階で収集します。
+手法の仕様は [LPIPS原論文・公式実装](https://github.com/richzhang/PerceptualSimilarity) を参照してください。
+
+## Colabで世代数・三角形数をまとめて比較する
+
+`notebooks/lpips_sweep_colab.ipynb` をColabにアップロードし、GPUランタイムで上から実行します。
+目的関数はLPIPSに固定した専用ノートブックです。既存の速度計測ノートブックとは別ファイルです。
+設定セルで次のリストを変更できます。
+
+```python
+GENERATION_COUNTS = [100, 200]
+TRIANGLE_COUNTS = [50, 100]
+SEEDS = [0, 1, 2]
+IMAGES = ["img/pearl_earring.jpg", "img/scream.jpg"]
+```
+
+既定は24条件です。集団50、エリート10、100×100画素、LPIPS-AlexNet v0.1、バッチ50、1ワーカーを固定します。
+すべての世代予算はエリート数より大きくしてください。
+各条件は新規の独立した探索で、前の条件の解を引き継ぎません。
+世代予算は交叉・突然変異の確率にも使うため、200世代の先頭100世代が100世代の実験と一致するとは限りません。
+
+ユーザー提供のTesla T4実測では、バッチ50で候補50個のLPIPS評価が約7.58ms、描画込みで約17.43msでした。
+同じ解像度・集団数・モデル・バッチ設定での参考時間は次のとおりです（保存やGAの管理処理などは別途）。
+
+| 世代数 | 三角形数 | 1画像・1シード | 2画像・3シードの合計 |
+| --- | ---: | ---: | ---: |
+| 100 | 50 | 約1.45分 | 約8.7分 |
+| 100 | 100 | 約2.90分 | 約17.4分 |
+| 200 | 50 | 約2.90分 | 約17.4分 |
+| 200 | 100 | 約5.81分 | 約34.9分 |
+
+合計は約78分です。ノートブックは既定では再ベンチマークを省略し、`REMEASURE=True` で再計測できます。
+画像サイズ・集団数・モデル・バッチを変更した場合、再計測なしでは既存値からの時間推定を省略します。
+実行前に条件数と参考時間を表示します。計算中は30秒ごとに進行中の世代を表示します。
+
+CLIでも実行できます。
+
+```powershell
+.\.venv\Scripts\python.exe src/lpips_sweep.py --generations 100 200 --shapes 50 100 --seeds 0 1 2 --device cuda --population-ms 17.428717 --plan-only
+.\.venv\Scripts\python.exe src/lpips_sweep.py --generations 100 200 --shapes 50 100 --seeds 0 1 2 --device cuda --output Out/lpips_sweeps/t4_trial
+```
+
+`Out/lpips_sweeps/<日時>/` 以下に保存します。
+
+- `plan.csv` / `manifest.json`：全条件、入力・ソースのハッシュ、ライブラリ、実行状態。
+- `progress.json`：完了済み・失敗した実験。各実験の完了時に更新。
+- `summary.csv`：各解の世代予算・三角形数・シード・最良／最終LPIPS・RMSE・MAE・所要時間。
+- `aggregate.csv`：画像・世代予算・三角形数ごとのシード平均・標準偏差・最小・最大。途中結果には完了数 `n` と予定シード数を明記。
+- `lpips_grid_<画像>.png`：世代数×三角形数ごとの平均最良LPIPS。全シードが完了した条件だけ表示。
+- `figures/g_<世代>_shapes_<三角形>/`：参照画像とシード別の最良／最終画像、収束曲線。
+- `runs/` / `raw/`：各実験の遺伝子・画像・ログ。実行したGPUの名前もLPIPSメタデータに記録。
+- `source/`：実行時のソース。
+
+### 中断後の再実行
+
+同じ条件で `--resume --output <元の出力先>` を指定すると、完了済みの実験を再利用します。
+中断した実験は同じシードで最初からやり直し、`attempt_2/` 以降に保存して元の途中結果を残します。
+世代途中の集団・乱数状態を復元する機能ではありません。
+条件・画像・ソース・ライブラリのバージョンが変わった場合は、新しい出力先を使ってください。
+
+Colabでは設定セルの `RESUME_OUTPUT` に元の出力先を指定します。
+ランタイムが削除されても再実行したい場合は、Driveをマウントして `OUTPUT_ROOT` をDrive内へ変更しておきます。
+`OUTPUT_ROOT` の既定はランタイム内のローカルフォルダです。最後のセルで結果をZIPダウンロードできます。
