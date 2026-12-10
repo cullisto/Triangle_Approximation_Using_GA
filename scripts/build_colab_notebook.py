@@ -38,7 +38,7 @@ def build_sweep_notebook(install, setup):
 
         学習済みLPIPS v0.1（AlexNet）を目的関数にして、世代数×三角形数×シード×参照画像の全組み合わせを実行します。
         GPUランタイムを選び、上から実行してください。設定セルのリストを変更するだけで実験条件を変えられます。
-        ソースと同梱2画像を内蔵しています。美的評価は扱いません。
+        ソースと同梱2画像、および各画像のグレースケール版を内蔵しています。美的評価は扱いません。
 
         既定は **[100, 200]世代 × [50, 100]三角形 × 3シード × 2画像 = 24条件** です。
         提供されたT4の計測（50候補の描画＋推論17.428717ms）では合計約78分が参考値です。
@@ -52,6 +52,9 @@ def build_sweep_notebook(install, setup):
 
         `GENERATION_COUNTS`、`TRIANGLE_COUNTS`、`SEEDS`、`IMAGES` の直積を実行します。
         すべての世代数は `ELITE_COUNT` より大きくしてください。画像サイズ・集団数・LPIPSは条件間で固定します。
+
+        グレースケール版を使う場合は `IMAGES` を
+        `["img/pearl_earring_grayscale.png", "img/scream_grayscale.png"]` に変更します。
 
         切断後も結果を残すには、Google Driveをマウントした上で `OUTPUT_ROOT` をDrive内のフォルダに変更してください。
         再開時は前と同じ設定で `RESUME_OUTPUT` に元の出力ディレクトリを指定します。
@@ -173,13 +176,14 @@ def main():
     sources = {f"src/{name}": (ROOT / "src" / name).read_text(encoding="utf-8") for name in
                ("sample.py", "experiment.py", "lpips_loss.py", "benchmark_lpips.py", "lpips_sweep.py")}
     images = {f"img/{name}": base64.b64encode((ROOT / "img" / name).read_bytes()).decode("ascii")
-              for name in ("pearl_earring.jpg", "scream.jpg")}
+              for name in ("pearl_earring.jpg", "scream.jpg", "pearl_earring_grayscale.png", "scream_grayscale.png")}
     hashes = {path: hashlib.sha256(text.encode("utf-8")).hexdigest() for path, text in sources.items()}
     hashes.update({path: hashlib.sha256(base64.b64decode(data)).hexdigest() for path, data in images.items()})
     cells = [markdown("""
         # LPIPSによる三角形近似：速度計測と比較実験
 
-        このノートブックはソースと同梱2画像を内蔵しています。リポジトリの公開や別ファイルのアップロードは不要です。
+        このノートブックはソースと同梱2画像、および各画像のグレースケール版を内蔵しています。
+        リポジトリの公開や別ファイルのアップロードは不要です。
         ColabのGPUランタイムを選び、上から実行してください。CPUランタイムでも計測できます。
         学習済みLPIPS v0.1（AlexNet）を固定して利用し、学習は行いません。
 
