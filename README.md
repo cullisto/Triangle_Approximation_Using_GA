@@ -18,6 +18,28 @@ uv run sample --img img/pearl_earring.jpg --loss mae --seed 0 --name PearlMAE
 これは乱数状態・集団全体を復元する厳密な中断再開ではありません。
 新規実行では `TotalGen` を0から数えます。
 
+## グレースケール版の参照画像
+
+元画像と同じ解像度の8ビット・グレースケールPNGを用意しています。
+
+- `img/pearl_earring_grayscale.png`（1280×1516画素）
+- `img/scream_grayscale.png`（1280×1589画素）
+
+OpenCVの `COLOR_BGR2GRAY` で変換し、PNGとして可逆圧縮しています。
+実験では画像読み込み時にRGBの3チャンネルに展開されるため、そのままLPIPSの入力として使えます。
+Colabノートブックにも内蔵しています。設定セルの `IMAGES` を次のように変更してください。
+
+```python
+IMAGES = ["img/pearl_earring_grayscale.png", "img/scream_grayscale.png"]
+```
+
+元画像から再生成する場合は、次を実行してからColabノートブックを再生成します。
+
+```powershell
+.\.venv\Scripts\python.exe scripts/create_grayscale_images.py
+.\.venv\Scripts\python.exe scripts/build_colab_notebook.py
+```
+
 ## 目的関数と乱数シードの比較
 
 ```powershell
