@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ColabNotebookTests(unittest.TestCase):
     def test_executable_cells_and_embedded_project_match(self):
-        for filename in ("lpips_colab.ipynb", "lpips_sweep_colab.ipynb"):
+        for filename in ("lpips_colab.ipynb", "lpips_sweep_colab.ipynb", "hybrid_sweep_colab.ipynb"):
             with self.subTest(filename=filename):
                 self.check_notebook(filename)
 
@@ -28,7 +28,7 @@ class ColabNotebookTests(unittest.TestCase):
                 if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
                     target = statement.targets[0]
                     if isinstance(target, ast.Name) and target.id in ("sources", "images", "bundled_sha256", "RUN_PILOT", "RUN_FULL",
-                                                                     "GENERATION_COUNTS", "TRIANGLE_COUNTS", "SEEDS", "IMAGES", "DEVICE", "REMEASURE"):
+                                                                     "GENERATION_COUNTS", "TRIANGLE_COUNTS", "SEEDS", "IMAGES", "DEVICE", "REMEASURE", "LAMBDAS"):
                         embedded[target.id] = ast.literal_eval(statement.value)
         for path, source in embedded["sources"].items():
             self.assertEqual(source, (ROOT / path).read_text(encoding="utf-8"))
@@ -42,8 +42,12 @@ class ColabNotebookTests(unittest.TestCase):
             self.assertFalse(embedded["RUN_PILOT"])
             self.assertFalse(embedded["RUN_FULL"])
         else:
-            self.assertEqual(len(embedded["GENERATION_COUNTS"]) * len(embedded["TRIANGLE_COUNTS"]) *
-                             len(embedded["SEEDS"]) * len(embedded["IMAGES"]), 24)
+            count = len(embedded["GENERATION_COUNTS"]) * len(embedded["TRIANGLE_COUNTS"]) * len(embedded["SEEDS"]) * len(embedded["IMAGES"])
+            if filename == "hybrid_sweep_colab.ipynb":
+                self.assertEqual(embedded["LAMBDAS"], [0, 0.25, 0.5, 1])
+                self.assertEqual(count * len(embedded["LAMBDAS"]), 12)
+            else:
+                self.assertEqual(count, 24)
             self.assertEqual(embedded["DEVICE"], "cuda")
             self.assertFalse(embedded["REMEASURE"])
 

@@ -37,10 +37,15 @@ LOSS_FUNCTIONS = {
     "mae": loss_mae,
 }
 
-OBJECTIVE_NAMES = [*LOSS_FUNCTIONS, "lpips"]
+PERCEPTUAL_OBJECTIVES = ("lpips", "hybrid")
+OBJECTIVE_NAMES = [*LOSS_FUNCTIONS, *PERCEPTUAL_OBJECTIVES]
 
 
-def create_loss(name, device="auto", net="alex", batch_size=50, threads=4):
+def create_loss(name, device="auto", net="alex", batch_size=50, threads=4, mix_lambda=0.5, perceptual=None):
+    if name == "hybrid":
+        from hybrid_loss import HybridLoss
+        return HybridLoss(mix_lambda=mix_lambda, device=device, net=net, batch_size=batch_size,
+                          threads=threads, perceptual=perceptual)
     if name == "lpips":
         from lpips_loss import LPIPSLoss
         return LPIPSLoss(device=device, net=net, batch_size=batch_size, threads=threads)
@@ -55,7 +60,7 @@ class triangleGA:
         if seed is not None:
             random.seed(seed)
             np.random.seed(seed)
-        if isinstance(loss, str) and loss == "lpips":
+        if isinstance(loss, str) and loss in PERCEPTUAL_OBJECTIVES:
             loss = create_loss(loss)
         if callable(loss):
             self.loss_func = loss
@@ -402,7 +407,9 @@ def parse_args(argv=None):
     parser.add_argument("--width", type=int, default=100, help="近似画像の幅")
     parser.add_argument("--height", type=int, default=100, help="近似画像の高さ")
     parser.add_argument("-l", "--loss", choices=OBJECTIVE_NAMES, default="rmse",
-                        help="目的関数（rmse / mse / mae / lpips: 学習済み知覚距離）")
+                        help="目的関数（rmse / mse / mae / lpips / hybrid: RMSE/255とLPIPSの混合）")
+    parser.add_argument("--mix-lambda", type=float, default=0.5,
+                        help="hybridのLPIPS重み。0: RMSE/255、1: LPIPS")
     parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto", help="LPIPSの実行デバイス")
     parser.add_argument("--lpips-net", choices=["alex", "vgg", "squeeze"], default="alex")
     parser.add_argument("--lpips-batch-size", type=int, default=50)
@@ -420,7 +427,9 @@ def parse_args(argv=None):
         parser.error("--seed は0以上2**32未満にしてください")
     if args.lpips_batch_size < 1 or args.torch_threads < 1:
         parser.error("LPIPSのバッチサイズとスレッド数は正の整数にしてください")
-    if args.loss == "lpips" and min(args.width, args.height) < 64:
+    if not np.isfinite(args.mix_lambda) or not 0 <= args.mix_lambda <= 1:
+        parser.error("--mix-lambda は0以上1以下の有限値にしてください")
+    if args.loss in PERCEPTUAL_OBJECTIVES and min(args.width, args.height) < 64:
         parser.error("LPIPSでは画像の幅・高さを64以上にしてください")
     if args.elite_count >= args.population:
         parser.error("--elite-count は --population より小さくしてください")
@@ -437,7 +446,8 @@ def main(argv=None):
                args.width, args.height, args.img, args.shape_num, args.use_prev]
     output_root = os.path.join(ROOT_DIR, args.output_root) if args.output_root else None
     loss = create_loss(args.loss, device=args.device, net=args.lpips_net,
-                       batch_size=args.lpips_batch_size, threads=args.torch_threads) if args.loss == "lpips" else args.loss
+                       batch_size=args.lpips_batch_size, threads=args.torch_threads,
+                       mix_lambda=args.mix_lambda) if args.loss in PERCEPTUAL_OBJECTIVES else args.loss
     triangle_ga = triangleGA(Setting, loss=loss, seed=args.seed, output_root=output_root)
     triangle_ga.Start_GA()
 

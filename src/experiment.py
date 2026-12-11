@@ -20,7 +20,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from sample import LOSS_FUNCTIONS, OBJECTIVE_NAMES, ROOT_DIR, create_loss, triangleGA
+from sample import LOSS_FUNCTIONS, OBJECTIVE_NAMES, PERCEPTUAL_OBJECTIVES, ROOT_DIR, create_loss, triangleGA
 
 
 def write_json(path, value):
@@ -63,12 +63,14 @@ def run_one(task):
                 # Keep the log outside that directory until initialization has finished.
                 ga_root = Path(task["output"]) / "raw"
                 perceptual = None
-                if task.get("perceptual_metrics") or task["loss"] == "lpips":
+                if task.get("perceptual_metrics") or task["loss"] in PERCEPTUAL_OBJECTIVES:
                     perceptual = create_loss("lpips", device=task.get("device", "auto"),
                                              net=task.get("lpips_net", "alex"),
                                              batch_size=task.get("lpips_batch_size", 50),
                                              threads=task.get("torch_threads", 4))
                 objective = perceptual if task["loss"] == "lpips" else task["loss"]
+                if task["loss"] == "hybrid":
+                    objective = create_loss("hybrid", mix_lambda=task.get("mix_lambda", 0.5), perceptual=perceptual)
                 ga = triangleGA(settings, loss=objective, seed=task["seed"],
                                 output_root=str(ga_root))
                 ga.Start_GA()
@@ -89,9 +91,13 @@ def run_one(task):
                     data = json.loads(path.read_text())
                     approx = render(data["genes"], task["width"], task["height"])
                     metrics = {name: func(target, approx) for name, func in LOSS_FUNCTIONS.items()}
+                    metrics["rmse_normalized"] = metrics["rmse"] / 255.0
                     if perceptual is not None:
                         metrics["lpips"] = perceptual(target, approx)
-                    tolerance = 2e-6 if task["loss"] == "lpips" else 1e-12
+                    if task.get("hybrid_metrics") or task["loss"] == "hybrid":
+                        weight = task.get("mix_lambda", 0.5)
+                        metrics["hybrid"] = (1 - weight) * metrics["rmse_normalized"] + weight * metrics["lpips"]
+                    tolerance = 2e-6 if task["loss"] in PERCEPTUAL_OBJECTIVES else 1e-12
                     if not np.isclose(metrics[task["loss"]], data["diff"], rtol=tolerance, atol=tolerance):
                         raise AssertionError("Saved genes do not reproduce their objective")
                     result[f"{label}_generation"] = int(path.stem)
@@ -104,6 +110,8 @@ def run_one(task):
                 result["seconds"] = time.perf_counter() - started
                 if perceptual is not None:
                     result["lpips_metadata"] = perceptual.metadata
+                if task.get("hybrid_metrics") or task["loss"] == "hybrid":
+                    result["lambda"] = task.get("mix_lambda", 0.5) if task["loss"] == "hybrid" else None
                 write_json(run_dir / "history.json", history)
                 write_json(run_dir / "result.json", result)
                 return result
@@ -124,6 +132,7 @@ def summarize(output, results, manifest):
     write_csv(output / "summary.csv", results)
     aggregate = []
     metrics = [*LOSS_FUNCTIONS, "lpips"] if all("best_lpips" in r for r in results) else list(LOSS_FUNCTIONS)
+    metrics += [name for name in ("rmse_normalized", "hybrid") if all(f"best_{name}" in r for r in results)]
     for image in manifest["images"]:
         for loss in manifest["losses"]:
             group = [r for r in results if r["image"] == image["id"] and r["loss"] == loss]
@@ -161,44 +170,52 @@ def summarize(output, results, manifest):
 
 def make_figures(output, results, manifest, artifact_root=None):
     artifact_root = output if artifact_root is None else Path(artifact_root)
+    series = manifest.get("series", [{"loss": loss, "label": loss.upper()} for loss in manifest["losses"]])
+
+    def matches(result, descriptor):
+        return result["loss"] == descriptor["loss"] and ("lambda" not in descriptor or result.get("lambda") == descriptor["lambda"])
     for image in manifest["images"]:
         target = cv2.resize(cv2.cvtColor(cv2.imread(image["path"]), cv2.COLOR_BGR2RGB),
                             (manifest["config"]["width"], manifest["config"]["height"]))
         save_image(output / f"target_{image['id']}.png", target)
         for label in ("best", "final"):
-            fig, axes = plt.subplots(len(manifest["losses"]), len(manifest["seeds"]) + 1,
-                                     figsize=(3 * (len(manifest["seeds"]) + 1), 3.8 * len(manifest["losses"]) + 0.7),
+            fig, axes = plt.subplots(len(series), len(manifest["seeds"]) + 1,
+                                     figsize=(3 * (len(manifest["seeds"]) + 1), 3.8 * len(series) + 0.7),
                                      squeeze=False)
-            for row, loss in enumerate(manifest["losses"]):
+            for row, descriptor in enumerate(series):
+                loss, label_text = descriptor["loss"], descriptor["label"]
                 axes[row, 0].imshow(target, interpolation="nearest")
-                axes[row, 0].set_title(f"Target / {loss.upper()}")
+                axes[row, 0].set_title(f"Target / {label_text}")
                 axes[row, 0].axis("off")
                 for col, seed in enumerate(manifest["seeds"], 1):
-                    result = next(r for r in results if r["image"] == image["id"] and r["loss"] == loss and r["seed"] == seed)
+                    result = next(r for r in results if r["image"] == image["id"] and matches(r, descriptor) and r["seed"] == seed)
                     rgb = cv2.cvtColor(cv2.imread(str(artifact_root / "runs" / result["run"] / f"{label}.png")), cv2.COLOR_BGR2RGB)
                     axes[row, col].imshow(rgb, interpolation="nearest")
-                    axes[row, col].set_title(f"{loss.upper()} / seed {seed} / gen {result[f'{label}_generation']}\n"
+                    axes[row, col].set_title(f"{label_text} / seed {seed} / gen {result[f'{label}_generation']}\n"
                                              f"RMSE {result[f'{label}_rmse']:.2f} | MAE {result[f'{label}_mae']:.2f}"
-                                             + (f"\nLPIPS {result[f'{label}_lpips']:.4f}" if f"{label}_lpips" in result else ""), fontsize=10)
+                                             + (f"\nLPIPS {result[f'{label}_lpips']:.4f}" if f"{label}_lpips" in result else "")
+                                             + (f" | L {result[f'{label}_hybrid']:.4f}" if f"{label}_hybrid" in result else ""), fontsize=10)
                     axes[row, col].axis("off")
             caption = "\n" + manifest["caption"] if manifest.get("caption") else ""
             fig.suptitle(f"{image['id']} / {label} solutions{caption}", fontsize=15,
                          y=1 - 0.15 / fig.get_figheight())
-            fig.subplots_adjust(top=1 - 0.9 / fig.get_figheight(), bottom=0.025, left=0.015, right=0.985,
+            header_inches = 1.55 if manifest.get("caption") else 1.2
+            fig.subplots_adjust(top=1 - header_inches / fig.get_figheight(), bottom=0.025, left=0.015, right=0.985,
                                 hspace=0.40, wspace=0.08)
             fig.savefig(output / f"comparison_{image['id']}_{label}.png", dpi=120)
             plt.close(fig)
-        fig, axes = plt.subplots(1, len(manifest["losses"]), figsize=(5 * len(manifest["losses"]), 4), squeeze=False)
-        for ax, loss in zip(axes[0], manifest["losses"]):
+        fig, axes = plt.subplots(1, len(series), figsize=(5 * len(series), 4), squeeze=False)
+        for ax, descriptor in zip(axes[0], series):
+            loss = descriptor["loss"]
             for result in results:
-                if result["image"] != image["id"] or result["loss"] != loss:
+                if result["image"] != image["id"] or not matches(result, descriptor):
                     continue
                 history = json.loads((artifact_root / "runs" / result["run"] / "history.json").read_text())
                 generations = [r["generation"] for r in history]
                 values = [r["objective"] for r in history]
                 line, = ax.plot(generations, np.minimum.accumulate(values), label=f"seed {result['seed']}")
                 ax.plot(generations, values, color=line.get_color(), alpha=0.18, linewidth=0.8)
-            ax.set(xlabel="Generation", ylabel=loss.upper(), title=loss.upper())
+            ax.set(xlabel="Generation", ylabel=loss.upper(), title=descriptor["label"])
             ax.grid(alpha=0.25)
             ax.legend()
         caption = "\n" + manifest["caption"] if manifest.get("caption") else ""
@@ -221,8 +238,10 @@ def refresh_reports(output):
     summarize(output, results, manifest)
     make_figures(output, results, manifest)
     source_files = [Path(__file__), Path(__file__).with_name("sample.py")]
-    if "lpips" in manifest["losses"]:
+    if any(loss in PERCEPTUAL_OBJECTIVES for loss in manifest["losses"]):
         source_files.append(Path(__file__).with_name("lpips_loss.py"))
+    if "hybrid" in manifest["losses"]:
+        source_files.append(Path(__file__).with_name("hybrid_loss.py"))
     sources = {p.name: digest(p) for p in source_files}
     (output / "report_source").mkdir(exist_ok=True)
     for name in sources:
@@ -242,6 +261,7 @@ def parse_args(argv=None):
     p.add_argument("--lpips-net", choices=["alex", "vgg", "squeeze"], default="alex")
     p.add_argument("--lpips-batch-size", type=int, default=50)
     p.add_argument("--torch-threads", type=int, default=4)
+    p.add_argument("--mix-lambda", type=float, default=0.5)
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     p.add_argument("-g", "--generations", type=int, default=100)
     p.add_argument("-p", "--population", type=int, default=50)
@@ -256,7 +276,7 @@ def parse_args(argv=None):
     if a.report_only:
         return a
     if a.workers is None:
-        a.workers = 1 if "lpips" in a.losses else 3
+        a.workers = 1 if any(loss in PERCEPTUAL_OBJECTIVES for loss in a.losses) else 3
     if min(a.generations, a.population, a.shapes, a.width, a.height, a.workers) < 1:
         p.error("Counts and dimensions must be positive")
     if not 1 <= a.elite_count < min(a.population, a.generations):
@@ -265,7 +285,9 @@ def parse_args(argv=None):
         p.error("Seeds must be in [0, 2**32)")
     if a.lpips_batch_size < 1 or a.torch_threads < 1:
         p.error("LPIPS batch size and threads must be positive")
-    if "lpips" in a.losses and min(a.width, a.height) < 64:
+    if not np.isfinite(a.mix_lambda) or not 0 <= a.mix_lambda <= 1:
+        p.error("mix-lambda must be finite and in [0, 1]")
+    if any(loss in PERCEPTUAL_OBJECTIVES for loss in a.losses) and min(a.width, a.height) < 64:
         p.error("LPIPS requires image dimensions >= 64 in these experiments")
     if len(set(a.seeds)) != len(a.seeds) or len(set(a.losses)) != len(a.losses):
         p.error("Duplicate seeds/losses are not allowed")
@@ -287,7 +309,9 @@ def main(argv=None):
     output.mkdir(parents=True, exist_ok=False)
     config = {key: getattr(args, key) for key in ("generations", "population", "elite_count", "shapes", "width", "height")}
     config.update(device=args.device, lpips_net=args.lpips_net, lpips_batch_size=args.lpips_batch_size,
-                  torch_threads=args.torch_threads, perceptual_metrics="lpips" in args.losses)
+                  torch_threads=args.torch_threads, mix_lambda=args.mix_lambda,
+                  hybrid_metrics="hybrid" in args.losses,
+                  perceptual_metrics=any(loss in PERCEPTUAL_OBJECTIVES for loss in args.losses))
     manifest = {"started_utc": datetime.now(timezone.utc).isoformat(), "status": "running",
                 "config": config, "losses": args.losses, "seeds": args.seeds, "workers": args.workers,
                 "images": [{"id": p.stem, "path": str(p), "sha256": digest(p)} for p in args.images],
@@ -301,9 +325,11 @@ def main(argv=None):
                           "MSE and RMSE induce the same ranking; compare their matched-seed trajectories.",
                           "No human ratings have been collected."]}
     write_json(output / "manifest.json", manifest)
-    if "lpips" in args.losses:
+    if any(loss in PERCEPTUAL_OBJECTIVES for loss in args.losses):
         manifest["packages"].update({p: importlib.metadata.version(p) for p in ("torch", "torchvision", "lpips")})
         manifest["source_sha256"]["lpips_loss.py"] = digest(Path(__file__).with_name("lpips_loss.py"))
+        if "hybrid" in args.losses:
+            manifest["source_sha256"]["hybrid_loss.py"] = digest(Path(__file__).with_name("hybrid_loss.py"))
         manifest["notes"].append("All objectives' best/final solutions are also scored by the same frozen LPIPS model.")
         write_json(output / "manifest.json", manifest)
     # Save exact source, including local changes, for later reproduction.

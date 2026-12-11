@@ -32,7 +32,7 @@ def save_notebook(cells, filename):
     print(destination)
 
 
-def build_sweep_notebook(install, setup):
+def build_sweep_notebook(install, setup, hybrid=False):
     cells = [markdown("""
         # LPIPS：世代数・三角形数を変えた比較実験
 
@@ -169,12 +169,139 @@ def build_sweep_notebook(install, setup):
                     bundle.write(path, arcname=str(Path("lpips_sweep") / path.relative_to(sweep_output)))
         files.download(str(archive))
         """)]
-    save_notebook(cells, "lpips_sweep_colab.ipynb")
+    if hybrid:
+        configure_hybrid_notebook(cells)
+    save_notebook(cells, "hybrid_sweep_colab.ipynb" if hybrid else "lpips_sweep_colab.ipynb")
+
+
+def configure_hybrid_notebook(cells):
+    cells[0] = markdown("""
+        # RMSE/255とLPIPS：混合重みλの比較実験
+
+        **L = (1−λ) × RMSE/255 + λ × LPIPS** を最小化します。
+        λ=0は正規化RMSE、λ=1はLPIPS単独です。λ=0では探索中のLPIPS推論を省きます。
+        すべてのλの結果を比較できるよう、各実験の最良解・最終解は共通のLPIPSでも採点します。
+        学習済みAlexNetを固定し、GPU1ワーカーで各λを同じシードから独立に実行します。
+
+        既定は **1画像 × 100世代 × 三角形100枚 × 3シード × λ4通り = 12実験** です。
+        元画像とグレースケール版、ソースを内蔵しています。GPUランタイムで上から実行してください。
+        λ以外の探索手順・条件を揃え、今回の実験では美的な好ましさを評価しません。
+
+        異なるλの混合値Lは別の目的関数なので、その大小だけで最良λを選ばないでください。
+        共通のRMSE/255・LPIPSと比較画像でトレードオフを確認します。
+        """)
+    cells[3] = markdown("""
+        ## 1. 比較条件を設定
+
+        `LAMBDAS`、`GENERATION_COUNTS`、`TRIANGLE_COUNTS`、`SEEDS`、`IMAGES` の直積を実行します。
+        λは重複のない0〜1の値、すべての世代数は `ELITE_COUNT` より大きい値にします。
+        参照画像をグレースケールにしても、三角形の色は既存実装と同じRGBで探索します。
+
+        途中結果を永続化する場合はDriveをマウントして `OUTPUT_ROOT` をDrive内に指定してください。
+        同じ条件・ソース・ライブラリで `RESUME_OUTPUT` に元のフォルダを指定すると完了済み実験を再利用します。
+        中断した実験は同じシードから最初からやり直します。
+        """)
+    cells[4] = code("""
+        LAMBDAS = [0.0, 0.25, 0.5, 1.0]
+        GENERATION_COUNTS = [100]
+        TRIANGLE_COUNTS = [100]
+        SEEDS = [0, 1, 2]
+        IMAGES = ["img/pearl_earring_grayscale.png"]
+        POPULATION = 50
+        ELITE_COUNT = 10
+        WIDTH = 100
+        HEIGHT = 100
+        DEVICE = "cuda"
+        LPIPS_NET = "alex"
+        LPIPS_BATCH_SIZE = 50
+        TORCH_THREADS = 4
+        REMEASURE = False
+        ESTIMATED_POPULATION_MS = 17.428717  # LPIPS単独のT4参考値（混合RMSE項の追加コストは未計測）
+        OUTPUT_ROOT = "Out/hybrid_sweeps"
+        RESUME_OUTPUT = ""
+
+        import subprocess
+        from datetime import datetime, timezone
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        sweep_output = Path(RESUME_OUTPUT) if RESUME_OUTPUT else Path(OUTPUT_ROOT) / stamp
+        print("出力先:", sweep_output.resolve())
+        print("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CUDA unavailable")
+        print("推定は全λにLPIPS単独の計測値を適用した参考値です。λ=0の探索ではLPIPSを省略します。")
+        if (POPULATION, WIDTH, HEIGHT, LPIPS_BATCH_SIZE, LPIPS_NET) != (50, 100, 100, 50, "alex") and not REMEASURE:
+            ESTIMATED_POPULATION_MS = None
+        """)
+    cells[5] = markdown("""
+        ## 2. 任意：LPIPS部分の速度を再計測
+
+        `REMEASURE=True` のときだけLPIPSの描画＋評価時間を計測します。
+        混合RMSE項、GAの管理処理、保存時間は推定に含まれません。
+        """)
+    cells[8] = code("""
+        def sweep_command():
+            command = [sys.executable, "src/lpips_sweep.py", "--lambdas", *map(str, LAMBDAS),
+                       "--generations", *map(str, GENERATION_COUNTS), "--shapes", *map(str, TRIANGLE_COUNTS),
+                       "--seeds", *map(str, SEEDS), "--images", *IMAGES,
+                       "--population", str(POPULATION), "--elite-count", str(ELITE_COUNT),
+                       "--width", str(WIDTH), "--height", str(HEIGHT), "--device", DEVICE,
+                       "--lpips-net", LPIPS_NET, "--lpips-batch-size", str(LPIPS_BATCH_SIZE),
+                       "--torch-threads", str(TORCH_THREADS), "--output", str(sweep_output)]
+            if ESTIMATED_POPULATION_MS is not None:
+                command += ["--population-ms", str(ESTIMATED_POPULATION_MS)]
+            if RESUME_OUTPUT:
+                command.append("--resume")
+            return command
+
+        subprocess.run([*sweep_command(), "--plan-only"], check=True)
+        """)
+    cells[9] = markdown("""
+        ## 4. 全λの実験を実行
+
+        各λを独立した初期集団から実行し、結果を別々に保存します。
+        30秒ごとに現在の世代を表示し、実験が完了するたびにCSVと進捗を更新します。
+        """)
+    cells[11] = markdown("""
+        ## 5. 共通指標と画像で比較
+
+        「best」は各λ自身の混合目的関数が最小になった画像を意味します。
+        RMSEとLPIPSそれぞれの独立した最小値ではありません。
+        λごとのシード平均・標準偏差と、同じ最良画像のRMSE/255・LPIPSを表示します。
+        収束曲線の混合値はλごとに別のパネルで確認してください。
+        """)
+    cells[12] = code("""
+        import pandas as pd
+        from IPython.display import Image, display
+        aggregate = pd.read_csv(sweep_output / "aggregate.csv")
+        display(aggregate[["image", "generations", "shapes", "lambda", "n", "best_rmse_normalized_mean",
+                           "best_lpips_mean", "best_hybrid_mean", "best_hybrid_std", "seconds_mean"]])
+        for generations in GENERATION_COUNTS:
+            for triangles in TRIANGLE_COUNTS:
+                figures = sweep_output / "figures" / f"g_{generations}_shapes_{triangles}"
+                for image in IMAGES:
+                    tradeoff = figures / f"lambda_tradeoff_{Path(image).stem}.png"
+                    if tradeoff.is_file():
+                        display(Image(filename=str(tradeoff)))
+        """)
+    cells[14] = markdown("""
+        ## 6. 結果をダウンロード
+
+        λ別の画像・遺伝子・ログ、共通指標のCSV、比較画像・収束曲線・トレードオフ図、実行時ソースをZIPにします。
+        モデルのダウンロードキャッシュは含めません。
+        """)
+    cells[15] = code("""
+        import zipfile
+        from google.colab import files
+        archive = workspace / f"hybrid_sweep_results_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.zip"
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+            for path in sweep_output.rglob("*"):
+                if path.is_file():
+                    bundle.write(path, arcname=str(Path("hybrid_sweep") / path.relative_to(sweep_output)))
+        files.download(str(archive))
+        """)
 
 
 def main():
     sources = {f"src/{name}": (ROOT / "src" / name).read_text(encoding="utf-8") for name in
-               ("sample.py", "experiment.py", "lpips_loss.py", "benchmark_lpips.py", "lpips_sweep.py")}
+               ("sample.py", "experiment.py", "lpips_loss.py", "hybrid_loss.py", "benchmark_lpips.py", "lpips_sweep.py")}
     images = {f"img/{name}": base64.b64encode((ROOT / "img" / name).read_bytes()).decode("ascii")
               for name in ("pearl_earring.jpg", "scream.jpg", "pearl_earring_grayscale.png", "scream_grayscale.png")}
     hashes = {path: hashlib.sha256(text.encode("utf-8")).hexdigest() for path, text in sources.items()}
@@ -318,6 +445,7 @@ if torch.cuda.is_available():
         """)]
     save_notebook(cells, "lpips_colab.ipynb")
     build_sweep_notebook(cells[1], cells[2])
+    build_sweep_notebook(cells[1], cells[2], hybrid=True)
 
 
 if __name__ == "__main__":
