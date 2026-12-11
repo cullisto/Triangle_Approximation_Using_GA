@@ -3,6 +3,7 @@
 半透明（不透明度0.5）の三角形を重ね、遺伝的アルゴリズム（GA）で目標画像を近似します。
 現在の目的関数は RMSE・MSE・MAE です。
 追加の任意依存を導入すると、学習済みLPIPS v0.1も目的関数として使えます。
+`hybrid` では、RMSE/255とLPIPSの重み付き和も最小化できます。
 
 ## 実行
 
@@ -260,3 +261,77 @@ CLIでも実行できます。
 Colabでは設定セルの `RESUME_OUTPUT` に元の出力先を指定します。
 ランタイムが削除されても再実行したい場合は、Driveをマウントして `OUTPUT_ROOT` をDrive内へ変更しておきます。
 `OUTPUT_ROOT` の既定はランタイム内のローカルフォルダです。最後のセルで結果をZIPダウンロードできます。
+
+## RMSE/255とLPIPSを混合し、λを比較する
+
+目的関数 `hybrid` は次を最小化します。
+
+```text
+L = (1 - lambda) * (RMSE / 255) + lambda * LPIPS
+```
+
+8ビットRGBのRMSEを255で割って0〜1に正規化します。LPIPS自体が0〜1に収まる保証や、
+λ=0.5で両項の影響が同じになる保証はありません。λは0〜1の有限値で指定します。
+
+- λ=0：RMSE/255のみ。探索中のLPIPS推論を省略します。RMSEと候補の順位が同じになります。
+- λ=1：LPIPS単独と同じです。
+- 0<λ<1：正規化RMSEとLPIPSの重み付き和です。
+
+参照特徴のキャッシュ、LPIPSのバッチ推論、固定した学習済みモデルを使います。
+今回の比較では、既存GAの三角形を順に選ぶ探索手順とRGBによる色の表現を揃えます。
+
+### Colabで実行
+
+`notebooks/hybrid_sweep_colab.ipynb` をアップロードしてGPUランタイムで上から実行します。
+ソース・カラー画像・グレースケール画像を内蔵し、設定セルで条件を変えられます。
+
+```python
+LAMBDAS = [0.0, 0.25, 0.5, 1.0]
+GENERATION_COUNTS = [100]
+TRIANGLE_COUNTS = [100]
+SEEDS = [0, 1, 2]
+IMAGES = ["img/pearl_earring_grayscale.png"]
+```
+
+既定は12実験です。各λで同じシードから新規に開始し、λの値を保存先・メタデータ・CSVに記録します。
+λ=0の探索ではLPIPSを使いませんが、比較用の最良解・最終解には共通のLPIPSスコアも付けます。
+参考時間はLPIPS単独の計測値を全λに適用した概算で、混合RMSE項や保存などのコストを含みません。
+
+### CLIで実行
+
+単一のλ：
+
+```powershell
+.\.venv\Scripts\python.exe src/sample.py --loss hybrid --mix-lambda 0.25 --device cpu --seed 0 --name Hybrid025
+```
+
+複数λと世代数・三角形数の直積（`--lambdas` を省略すると従来のLPIPS単独実験）：
+
+```powershell
+.\.venv\Scripts\python.exe src/lpips_sweep.py --lambdas 0 0.25 0.5 1 --generations 100 --shapes 100 --seeds 0 1 2 --images img/pearl_earring_grayscale.png --device cuda --plan-only
+.\.venv\Scripts\python.exe src/lpips_sweep.py --lambdas 0 0.25 0.5 1 --generations 100 --shapes 100 --seeds 0 1 2 --images img/pearl_earring_grayscale.png --device cuda
+```
+
+`experiment.py --losses hybrid --mix-lambda 0.25` でも単一λの一括実験ができます。
+混合関数だけを使う場合のλ=0はLPIPS依存を必要としません。一括比較ではLPIPSの採点にも使うため、任意依存 `perceptual` が必要です。
+
+### 保存と結果の読み方
+
+既定の保存先は `Out/hybrid_sweeps/<日時>/` です。
+
+- `runs/`・`raw/` は `lambda_0.0/` などのパスでλを分離。
+- `summary.csv`：λ、各λ自身の目的関数が最小の世代、最良／最終の混合値・RMSE・RMSE/255・LPIPS・MAE。
+- `aggregate.csv`：画像×世代数×三角形数×λごとのシード集計。
+- `figures/g_<世代>_shapes_<三角形>/comparison_<画像>_best.png`：λを行、シードを列にした比較画像。最終解も別ファイルに保存。
+- 同じフォルダの `convergence_<画像>.png`：λごとにパネルを分けた混合目的関数の収束曲線。
+- `lambda_tradeoff_<画像>.png`：同じ最良画像のRMSE/255とLPIPS。薄い点が各シード、誤差棒がシード平均±標本標準偏差。
+
+**異なるλの混合値Lを直接比べて最良λを選ばないでください。**
+λが違えば目的関数自体が違います。画像と共通のRMSE/255・LPIPSでトレードオフを確認します。
+「best」は各λの目的関数が最小だった画像であり、各成分の独立した最小値ではありません。
+
+中断後は、同じλリスト・条件・ソース・ライブラリのまま `--resume --output <元の保存先>` で完了済み実験を再利用できます。
+設定を変える場合は新しい保存先にしてください。Colabでは `RESUME_OUTPUT` で指定します。
+
+検証では混合式・不正λの拒否に加え、同一シードでλ=0とRMSE、λ=1とLPIPSの全体の解が一致すること、
+λごとの集計・保存・完了結果の再利用、およびColab内蔵ソースの一致を確認します。
