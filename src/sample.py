@@ -52,10 +52,28 @@ def create_loss(name, device="auto", net="alex", batch_size=50, threads=4, mix_l
     return LOSS_FUNCTIONS[name]
 
 
+OPERATOR_NAMES = ("improved", "legacy")
+
+
 class triangleGA:
     # Setting=[Name, MaxGeneration, Population, EliteCount, GenesShapeDimension, GenesColorDimension, w_aim, h_aim, ImgPath, ShapeNum, UsePrev]
     # loss: LOSS_FUNCTIONS のキー（"rmse", "mse", "mae"）か、(target, approx) -> float の関数
-    def __init__(self, Setting, loss="rmse", seed=None, output_root=None):
+    # operators: "improved"（修正版の交叉・突然変異）か "legacy"（授業配布版のまま）
+    #
+    # 授業配布版の演算子には次の問題がある（legacyとして比較用に残す）。
+    # - 交叉: 親を適応度順ではなく並べ替え前の配列の先頭付近から選ぶ。エリートは配列の末尾にあるので親にならない。
+    # - 突然変異: 0〜1の乱数を足して1の剰余をとるため、一様乱数による引き直しと同じで微調整ができない。
+    # 修正版の設定（改良の必要があればここを変える）
+    CrossoverRate = 0.3   # 子の各次元を2番目の親から受け継ぐ確率（一様交叉）
+    MutationRate = 0.4    # 子の各次元にガウス摂動を加える確率
+    SigmaStart = 0.16     # ガウス摂動の標準偏差の開始値（遺伝子は0〜1の範囲）
+    SigmaEnd = 0.01       # 最終世代での標準偏差。開始値から世代に比例して線形に小さくする
+    ImmigrantRate = 0.1   # 多様性維持のため、毎世代ランダムに作り直す子の割合
+
+    def __init__(self, Setting, loss="rmse", seed=None, output_root=None, operators="improved"):
+        if operators not in OPERATOR_NAMES:
+            raise ValueError(f"未知の演算子です: {operators}（選択肢: {', '.join(OPERATOR_NAMES)}）")
+        self.Operators = operators
         self.Seed = seed
         if seed is not None:
             random.seed(seed)
@@ -135,7 +153,10 @@ class triangleGA:
                     gene_tmp.append(copy.deepcopy(self.json_loaded["genes"][i]))
                 self.genes_set.append(gene_tmp)
                 img_tmp = self.make_triangle(img_tmp, self.json_loaded["genes"][i])
-            self.mutation((self.MaxGeneration-self.EliteCount)*0.7)
+            if self.Operators == "legacy":
+                self.mutation((self.MaxGeneration-self.EliteCount)*0.7)
+            else:
+                self.perturb_previous()
             # 前回と目的関数が違っても比較できるよう、今の目的関数で適応度を計算し直す
             self.prev_fit = 1/(self.loss_func(self.img, img_tmp)+1)
             print("previous fitness ("+self.LossName+"): "+str(self.prev_fit))
@@ -160,11 +181,16 @@ class triangleGA:
                 # 適応度の高い上位個体を保存
                 elite_genes = copy.deepcopy(self.Save_elite(evaluated_data))
                 save = time.perf_counter()
-                # 交叉させて新しい遺伝子の作成
-                self.genes_set = self.crossover(0)
-                cross = time.perf_counter()
-                # 突然変異を与えて解探索領域を広げる
-                self.mutation()
+                if self.Operators == "legacy":
+                    # 交叉させて新しい遺伝子の作成
+                    self.genes_set = self.crossover(0)
+                    cross = time.perf_counter()
+                    # 突然変異を与えて解探索領域を広げる
+                    self.mutation()
+                else:
+                    # 上位個体を親に交叉し、小さなガウス摂動で突然変異させる
+                    self.genes_set = self.breed(evaluated_data)
+                    cross = time.perf_counter()
                 mut = time.perf_counter()
                 # エリート遺伝子を加える
                 for eli in elite_genes:
@@ -253,6 +279,7 @@ class triangleGA:
         jd["diff"] = diff
         jd["loss"] = self.LossName
         jd["loss_metadata"] = getattr(self.loss_func, "metadata", None)
+        jd["operators"] = self.Operators
         jd["seed"] = self.Seed
         jd["image_path"] = self.ImgPath
         jd["use_prev"] = self.UsePrev
@@ -357,6 +384,48 @@ class triangleGA:
         return elite_genes
 
 
+    # ---- 修正版の演算子（operators="improved"） ----
+    def mutation_sigma(self):
+        """ガウス摂動の標準偏差。探索の後半ほど小さくして微調整に移る。"""
+        progress = min(self.generation / self.MaxGeneration, 1.0)
+        return self.SigmaEnd + (self.SigmaStart - self.SigmaEnd) * (1 - progress)
+
+    def gaussian_mutation(self, genes, sigma):
+        """各次元を確率MutationRateでN(0, sigma)だけずらし、遺伝子の範囲[0,1)に収める。"""
+        mask = np.random.random(genes.shape) < self.MutationRate
+        genes = genes + mask * np.random.normal(0.0, sigma, genes.shape)
+        return np.clip(genes, 0.0, np.nextafter(1.0, 0.0))
+
+    def breed(self, evaluated_data):
+        """各三角形の層ごとに、上位EliteCount個体から親を2つ選んで子を作る。
+
+        evaluated_data[shape] は適応度順の [diff, 個体番号] のリスト。
+        子の数は Population - EliteCount で、このあとエリート自身が加わる。
+        """
+        children = self.Population - self.EliteCount
+        immigrants = int(children * self.ImmigrantRate)
+        sigma = self.mutation_sigma()
+        new_genes = list()
+        for shape in range(self.ShapeNum):
+            genes = np.asarray(self.genes_set[shape], dtype=np.float64)
+            ranked = [int(item[1]) for item in evaluated_data[shape][:self.EliteCount]]
+            first = genes[np.random.choice(ranked, children)]
+            second = genes[np.random.choice(ranked, children)]
+            child = np.where(np.random.random(first.shape) < self.CrossoverRate, second, first)
+            child = self.gaussian_mutation(child, sigma)
+            child[:immigrants] = np.random.random((immigrants, self.GenesDimension))
+            new_genes.append(child.tolist())
+        return new_genes
+
+    def perturb_previous(self):
+        """--use-prev の初期集団（前回の解の複製）を摂動する。先頭の1個体は前回の解のまま残す。"""
+        sigma = self.mutation_sigma()
+        for shape in range(self.ShapeNum):
+            genes = np.asarray(self.genes_set[shape], dtype=np.float64)
+            genes[1:] = self.gaussian_mutation(genes[1:], sigma)
+            self.genes_set[shape] = genes.tolist()
+
+    # ---- 授業配布版の演算子（operators="legacy"） ----
     def crossover(self, method):
         new_genes = list()
         for shape in range(self.ShapeNum):
@@ -414,6 +483,8 @@ def parse_args(argv=None):
     parser.add_argument("--lpips-net", choices=["alex", "vgg", "squeeze"], default="alex")
     parser.add_argument("--lpips-batch-size", type=int, default=50)
     parser.add_argument("--torch-threads", type=int, default=4)
+    parser.add_argument("--operators", choices=OPERATOR_NAMES, default="improved",
+                        help="交叉・突然変異（improved: 上位個体を親にしガウス摂動、legacy: 授業配布版のまま）")
     parser.add_argument("--use-prev", action="store_true", help="前回の結果（Out/<name>/）から再開する")
     parser.add_argument("--seed", type=int, help="乱数シード（指定すると同じ条件で再現可能）")
     parser.add_argument("--output-root", help="出力ルート（省略時は Out/）")
@@ -448,7 +519,8 @@ def main(argv=None):
     loss = create_loss(args.loss, device=args.device, net=args.lpips_net,
                        batch_size=args.lpips_batch_size, threads=args.torch_threads,
                        mix_lambda=args.mix_lambda) if args.loss in PERCEPTUAL_OBJECTIVES else args.loss
-    triangle_ga = triangleGA(Setting, loss=loss, seed=args.seed, output_root=output_root)
+    triangle_ga = triangleGA(Setting, loss=loss, seed=args.seed, output_root=output_root,
+                             operators=args.operators)
     triangle_ga.Start_GA()
 
 

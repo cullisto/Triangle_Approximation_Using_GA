@@ -1,4 +1,4 @@
-"""Run matched-seed experiments without changing the current GA search procedure."""
+"""Run matched-seed experiments with selectable GA operators (improved or the original legacy ones)."""
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
@@ -20,7 +20,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from sample import LOSS_FUNCTIONS, OBJECTIVE_NAMES, PERCEPTUAL_OBJECTIVES, ROOT_DIR, create_loss, triangleGA
+from sample import LOSS_FUNCTIONS, OBJECTIVE_NAMES, OPERATOR_NAMES, PERCEPTUAL_OBJECTIVES, ROOT_DIR, create_loss, triangleGA
 
 
 def write_json(path, value):
@@ -72,7 +72,7 @@ def run_one(task):
                 if task["loss"] == "hybrid":
                     objective = create_loss("hybrid", mix_lambda=task.get("mix_lambda", 0.5), perceptual=perceptual)
                 ga = triangleGA(settings, loss=objective, seed=task["seed"],
-                                output_root=str(ga_root))
+                                output_root=str(ga_root), operators=task.get("operators", "improved"))
                 ga.Start_GA()
                 records = sorted((ga_root / task["name"] / "1").glob("*.json"),
                                  key=lambda p: int(p.stem))
@@ -86,7 +86,7 @@ def run_one(task):
                 target = cv2.resize(cv2.cvtColor(cv2.imread(task["image"]), cv2.COLOR_BGR2RGB),
                                     (task["width"], task["height"]))
                 result = {"image": task["image_id"], "loss": task["loss"], "seed": task["seed"],
-                          "run": task["name"], "generations": len(records)}
+                          "operators": ga.Operators, "run": task["name"], "generations": len(records)}
                 for label, path in (("best", best_path), ("final", records[-1])):
                     data = json.loads(path.read_text())
                     approx = render(data["genes"], task["width"], task["height"])
@@ -262,6 +262,8 @@ def parse_args(argv=None):
     p.add_argument("--lpips-batch-size", type=int, default=50)
     p.add_argument("--torch-threads", type=int, default=4)
     p.add_argument("--mix-lambda", type=float, default=0.5)
+    p.add_argument("--operators", choices=OPERATOR_NAMES, default="improved",
+                   help="GA crossover/mutation: improved (elite parents, Gaussian mutation) or legacy (original)")
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     p.add_argument("-g", "--generations", type=int, default=100)
     p.add_argument("-p", "--population", type=int, default=50)
@@ -307,7 +309,8 @@ def main(argv=None):
     output = Path(ROOT_DIR) / (args.output or f"Out/experiments/{datetime.now().strftime('%Y%m%d_%H%M%S')}")
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    config = {key: getattr(args, key) for key in ("generations", "population", "elite_count", "shapes", "width", "height")}
+    config = {key: getattr(args, key) for key in ("generations", "population", "elite_count", "shapes", "width", "height",
+                                                  "operators")}
     config.update(device=args.device, lpips_net=args.lpips_net, lpips_batch_size=args.lpips_batch_size,
                   torch_threads=args.torch_threads, mix_lambda=args.mix_lambda,
                   hybrid_metrics="hybrid" in args.losses,
@@ -319,7 +322,7 @@ def main(argv=None):
                 "packages": {name: importlib.metadata.version(name) for name in ("numpy", "opencv-python", "matplotlib", "pandas", "tqdm")},
                 "source_sha256": {p.name: digest(p) for p in (Path(__file__), Path(__file__).with_name("sample.py"))},
                 "git_head": subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT_DIR, capture_output=True, text=True).stdout.strip(),
-                "notes": ["Current GA search procedure is preserved; best means observed minimum, not proven global minimum.",
+                "notes": [f"GA operators: {args.operators}; best means observed minimum, not proven global minimum.",
                           "Independent starts with matched seeds; no previous results are loaded.",
                           "Best and final solutions are evaluated with all three metrics.",
                           "MSE and RMSE induce the same ranking; compare their matched-seed trajectories.",
