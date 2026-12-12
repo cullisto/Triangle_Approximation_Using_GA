@@ -75,6 +75,7 @@ def build_sweep_notebook(install, setup, hybrid=False):
         LPIPS_BATCH_SIZE = 50
         TORCH_THREADS = 4
         OPERATORS = "improved"  # 授業配布版の交叉・突然変異と比べる場合は "legacy"
+        SHAPE_MODE = "triangle"  # "rectangle"（長方形のみ）、"mixed"（遺伝子で三角形か長方形を選ぶ）
         REMEASURE = False
         ESTIMATED_POPULATION_MS = 17.428717  # T4 / 100x100 / 50候補 / バッチ50の参考値
         OUTPUT_ROOT = "Out/lpips_sweeps"
@@ -117,6 +118,7 @@ def build_sweep_notebook(install, setup, hybrid=False):
                        "--width", str(WIDTH), "--height", str(HEIGHT), "--device", DEVICE,
                        "--lpips-net", LPIPS_NET, "--lpips-batch-size", str(LPIPS_BATCH_SIZE),
                        "--torch-threads", str(TORCH_THREADS), "--operators", OPERATORS,
+                       "--shape-mode", SHAPE_MODE,
                        "--output", str(sweep_output)]
             if ESTIMATED_POPULATION_MS is not None:
                 command += ["--population-ms", str(ESTIMATED_POPULATION_MS)]
@@ -222,6 +224,7 @@ def configure_hybrid_notebook(cells):
         LPIPS_BATCH_SIZE = 50
         TORCH_THREADS = 4
         OPERATORS = "improved"  # 授業配布版の交叉・突然変異と比べる場合は "legacy"
+        SHAPE_MODE = "triangle"  # "rectangle"（長方形のみ）、"mixed"（遺伝子で三角形か長方形を選ぶ）
         REMEASURE = False
         ESTIMATED_POPULATION_MS = 17.428717  # LPIPS単独のT4参考値（混合RMSE項の追加コストは未計測）
         OUTPUT_ROOT = "Out/hybrid_sweeps"
@@ -252,6 +255,7 @@ def configure_hybrid_notebook(cells):
                        "--width", str(WIDTH), "--height", str(HEIGHT), "--device", DEVICE,
                        "--lpips-net", LPIPS_NET, "--lpips-batch-size", str(LPIPS_BATCH_SIZE),
                        "--torch-threads", str(TORCH_THREADS), "--operators", OPERATORS,
+                       "--shape-mode", SHAPE_MODE,
                        "--output", str(sweep_output)]
             if ESTIMATED_POPULATION_MS is not None:
                 command += ["--population-ms", str(ESTIMATED_POPULATION_MS)]
