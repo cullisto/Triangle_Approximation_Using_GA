@@ -7,6 +7,9 @@ RMSE and MAE after each triangle (n = 0 is the gray canvas).
 
 It also picks the triangle count that minimizes L(n) + c * n for given penalties c
 (error units per triangle): adding a triangle pays off only while it lowers the error by more than c.
+
+Runs made with --shape-mode rectangle or mixed are re-rendered with their own shapes;
+curves are grouped by shape mode and budget.
 """
 
 import argparse
@@ -29,10 +32,10 @@ DEFAULT_PENALTIES = (0.1, 0.05, 0.02, 0.01)
 STRIP_COUNTS = (10, 25, 50, 100, 150, 200)
 
 
-def prefix_curve(genes, target, width, height):
-    """Metrics after each triangle; index n is the image with the first n triangles."""
+def prefix_curve(genes, target, width, height, shape_mode="triangle"):
+    """Metrics after each shape; index n is the image with the first n shapes."""
     ga = object.__new__(triangleGA)
-    ga.w_aim, ga.h_aim = width, height
+    ga.w_aim, ga.h_aim, ga.ShapeMode = width, height, shape_mode
     image = np.full((height, width, 3), 128, dtype=np.uint8)
     rows, images = [], [image]
     for n in range(len(genes) + 1):
@@ -72,6 +75,7 @@ def load_runs(directory):
         best = json.loads((directory / "runs" / row["run"] / "best.json").read_text(encoding="utf-8"))
         yield {"experiment": directory.name, "image": row["image"], "loss": row["loss"],
                "seed": int(row["seed"]), "budget": len(best["genes"]), "operators": row.get("operators", ""),
+               "shape_mode": best.get("shape_mode", "triangle"),
                "genes": best["genes"], "target": targets[row["image"]], "width": width, "height": height,
                "expected": float(row[f"best_{row['loss']}"])}
 
@@ -86,27 +90,27 @@ def plot_curves(output, image, rows, penalties):
             axes[0, column].axis("off")
             axes[1, column].axis("off")
             continue
-        for budget in sorted({r["budget"] for r in subset}):
-            runs = sorted({(r["experiment"], r["seed"]) for r in subset if r["budget"] == budget})
-            curves = np.array([[r[loss] for r in subset if (r["experiment"], r["seed"]) == run and r["budget"] == budget]
-                               for run in runs])
+        for budget, mode in sorted({(r["budget"], r["shape_mode"]) for r in subset}):
+            group = [r for r in subset if r["budget"] == budget and r["shape_mode"] == mode]
+            runs = sorted({(r["experiment"], r["seed"]) for r in group})
+            curves = np.array([[r[loss] for r in group if (r["experiment"], r["seed"]) == run] for run in runs])
             n = np.arange(curves.shape[1])
             mean = curves.mean(axis=0)
-            line, = axes[0, column].plot(n, mean, label=f"{budget} triangles (n={len(runs)} runs)")
+            line, = axes[0, column].plot(n, mean, label=f"{mode} x {budget} (n={len(runs)} runs)")
             axes[0, column].fill_between(n, curves.min(axis=0), curves.max(axis=0), color=line.get_color(), alpha=0.2)
             gain = -np.diff(mean)
             window = min(10, len(gain))
             smooth = np.convolve(gain, np.ones(window) / window, mode="valid")
             smooth = np.where(smooth > 0, smooth, np.nan)   # log axis: hide stretches where the error did not drop
             axes[1, column].plot(np.arange(1, len(smooth) + 1) + window // 2, smooth, color=line.get_color(),
-                                 label=f"{budget} triangles")
+                                 label=f"{mode} x {budget}")
         for penalty in penalties:
             axes[1, column].axhline(penalty, color="gray", linewidth=0.8, linestyle=":")
             axes[1, column].text(1, penalty, f" c={penalty:g}", va="bottom", fontsize=8, color="gray")
-        axes[0, column].set(title=f"{image} / optimized for {loss.upper()}", xlabel="triangles n",
+        axes[0, column].set(title=f"{image} / optimized for {loss.upper()}", xlabel="shapes n",
                             ylabel=f"{loss.upper()} after n triangles")
-        axes[1, column].set(title=f"error decrease per triangle ({window}-triangle moving average)",
-                            xlabel="triangles n", ylabel=f"-dL/dn ({loss.upper()} per triangle)", yscale="log")
+        axes[1, column].set(title=f"error decrease per shape ({window}-shape moving average)",
+                            xlabel="shapes n", ylabel=f"-dL/dn ({loss.upper()} per shape)", yscale="log")
         axes[0, column].grid(alpha=0.3)
         axes[1, column].grid(alpha=0.3, which="both")
         axes[0, column].legend()
@@ -116,7 +120,7 @@ def plot_curves(output, image, rows, penalties):
 
 
 def plot_strip(output, run, images):
-    counts = [n for n in STRIP_COUNTS if n <= run["budget"]]
+    counts = [n for n in STRIP_COUNTS if n < run["budget"]] + [run["budget"]]   # always end with the full solution
     fig, axes = plt.subplots(1, len(counts) + 1, figsize=(2.6 * (len(counts) + 1), 2.6 * run["height"] / run["width"] + 0.8),
                              constrained_layout=True)
     axes[0].imshow(run["target"])
@@ -126,8 +130,9 @@ def plot_strip(output, run, images):
         ax.set_title(f"n={n}\n{run['loss'].upper()} {LOSS_FUNCTIONS[run['loss']](run['target'], images[n]):.2f}")
     for ax in axes:
         ax.axis("off")
-    fig.suptitle(f"{run['image']} / {run['loss'].upper()} / {run['budget']} triangles / seed {run['seed']}")
-    name = f"strip_{run['image']}_{run['loss']}_{run['budget']}_seed{run['seed']}"
+    fig.suptitle(f"{run['image']} / {run['loss'].upper()} / {run['shape_mode']} x {run['budget']} / seed {run['seed']}")
+    prefix = "" if run["shape_mode"] == "triangle" else f"{run['shape_mode']}_"
+    name = f"strip_{run['image']}_{run['loss']}_{prefix}{run['budget']}_seed{run['seed']}"
     fig.savefig(output / f"{name}.png", dpi=130)
     plt.close(fig)
     for n in counts:
@@ -159,10 +164,11 @@ def main(argv=None):
     curve_rows, choice_rows = [], []
     for directory in args.experiments:
         for run in load_runs(directory):
-            rows, images = prefix_curve(run["genes"], run["target"], run["width"], run["height"])
+            rows, images = prefix_curve(run["genes"], run["target"], run["width"], run["height"], run["shape_mode"])
             if not np.isclose(rows[-1][run["loss"]], run["expected"], rtol=1e-9, atol=1e-9):
                 raise AssertionError(f"Re-rendered best solution does not match summary.csv: {run['experiment']} {run['image']}")
-            key = {name: run[name] for name in ("experiment", "image", "loss", "seed", "budget", "operators")}
+            key = {name: run[name] for name in ("experiment", "image", "loss", "seed", "budget", "operators",
+                                                       "shape_mode")}
             for n, metrics in enumerate(rows):
                 curve_rows.append({**key, "n": n, **metrics})
             for penalty in args.penalties:

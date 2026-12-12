@@ -20,7 +20,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from sample import LOSS_FUNCTIONS, OBJECTIVE_NAMES, OPERATOR_NAMES, PERCEPTUAL_OBJECTIVES, ROOT_DIR, create_loss, triangleGA
+from sample import (LOSS_FUNCTIONS, OBJECTIVE_NAMES, OPERATOR_NAMES, PERCEPTUAL_OBJECTIVES, ROOT_DIR, SHAPE_MODES,
+                    create_loss, triangleGA)
 
 
 def write_json(path, value):
@@ -34,9 +35,9 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def render(genes, width, height):
+def render(genes, width, height, shape_mode="triangle"):
     ga = object.__new__(triangleGA)
-    ga.w_aim, ga.h_aim = width, height
+    ga.w_aim, ga.h_aim, ga.ShapeMode = width, height, shape_mode
     image = np.full((height, width, 3), 128, dtype=np.uint8)
     for gene in genes:
         image = ga.make_triangle(image, gene)
@@ -72,7 +73,8 @@ def run_one(task):
                 if task["loss"] == "hybrid":
                     objective = create_loss("hybrid", mix_lambda=task.get("mix_lambda", 0.5), perceptual=perceptual)
                 ga = triangleGA(settings, loss=objective, seed=task["seed"],
-                                output_root=str(ga_root), operators=task.get("operators", "improved"))
+                                output_root=str(ga_root), operators=task.get("operators", "improved"),
+                                shape_mode=task.get("shape_mode", "triangle"))
                 ga.Start_GA()
                 records = sorted((ga_root / task["name"] / "1").glob("*.json"),
                                  key=lambda p: int(p.stem))
@@ -86,10 +88,11 @@ def run_one(task):
                 target = cv2.resize(cv2.cvtColor(cv2.imread(task["image"]), cv2.COLOR_BGR2RGB),
                                     (task["width"], task["height"]))
                 result = {"image": task["image_id"], "loss": task["loss"], "seed": task["seed"],
-                          "operators": ga.Operators, "run": task["name"], "generations": len(records)}
+                          "operators": ga.Operators, "shape_mode": ga.ShapeMode,
+                          "run": task["name"], "generations": len(records)}
                 for label, path in (("best", best_path), ("final", records[-1])):
                     data = json.loads(path.read_text())
-                    approx = render(data["genes"], task["width"], task["height"])
+                    approx = render(data["genes"], task["width"], task["height"], data.get("shape_mode", "triangle"))
                     metrics = {name: func(target, approx) for name, func in LOSS_FUNCTIONS.items()}
                     metrics["rmse_normalized"] = metrics["rmse"] / 255.0
                     if perceptual is not None:
@@ -101,6 +104,7 @@ def run_one(task):
                     if not np.isclose(metrics[task["loss"]], data["diff"], rtol=tolerance, atol=tolerance):
                         raise AssertionError("Saved genes do not reproduce their objective")
                     result[f"{label}_generation"] = int(path.stem)
+                    result[f"{label}_rectangle_share"] = float(np.mean([ga.shape_of(g) == "rectangle" for g in data["genes"]]))
                     result[f"{label}_gene_sha256"] = hashlib.sha256(
                         json.dumps(data["genes"], separators=(",", ":")).encode()).hexdigest()
                     for metric, value in metrics.items():
@@ -264,6 +268,8 @@ def parse_args(argv=None):
     p.add_argument("--mix-lambda", type=float, default=0.5)
     p.add_argument("--operators", choices=OPERATOR_NAMES, default="improved",
                    help="GA crossover/mutation: improved (elite parents, Gaussian mutation) or legacy (original)")
+    p.add_argument("--shape-mode", choices=SHAPE_MODES, default="triangle",
+                   help="Primitive: triangle, axis-aligned rectangle, or mixed (an extra gene chooses per shape)")
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     p.add_argument("-g", "--generations", type=int, default=100)
     p.add_argument("-p", "--population", type=int, default=50)
@@ -310,7 +316,7 @@ def main(argv=None):
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     config = {key: getattr(args, key) for key in ("generations", "population", "elite_count", "shapes", "width", "height",
-                                                  "operators")}
+                                                  "operators", "shape_mode")}
     config.update(device=args.device, lpips_net=args.lpips_net, lpips_batch_size=args.lpips_batch_size,
                   torch_threads=args.torch_threads, mix_lambda=args.mix_lambda,
                   hybrid_metrics="hybrid" in args.losses,

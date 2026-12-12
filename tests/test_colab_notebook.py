@@ -29,7 +29,7 @@ class ColabNotebookTests(unittest.TestCase):
                     target = statement.targets[0]
                     if isinstance(target, ast.Name) and target.id in ("sources", "images", "bundled_sha256", "RUN_PILOT", "RUN_FULL",
                                                                      "GENERATION_COUNTS", "TRIANGLE_COUNTS", "SEEDS", "IMAGES", "DEVICE", "REMEASURE", "LAMBDAS",
-                                                                     "OPERATORS"):
+                                                                     "OPERATORS", "SHAPE_MODE"):
                         embedded[target.id] = ast.literal_eval(statement.value)
         for path, source in embedded["sources"].items():
             self.assertEqual(source, (ROOT / path).read_text(encoding="utf-8"))
@@ -52,6 +52,7 @@ class ColabNotebookTests(unittest.TestCase):
             self.assertEqual(embedded["DEVICE"], "cuda")
             self.assertFalse(embedded["REMEASURE"])
             self.assertEqual(embedded["OPERATORS"], "improved")
+            self.assertEqual(embedded["SHAPE_MODE"], "triangle")
 
 
 if __name__ == "__main__":

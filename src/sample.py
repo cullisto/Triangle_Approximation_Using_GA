@@ -53,6 +53,9 @@ def create_loss(name, device="auto", net="alex", batch_size=50, threads=4, mix_l
 
 
 OPERATOR_NAMES = ("improved", "legacy")
+# 図形の種類。mixed では遺伝子の末尾に1次元を足し、その値で三角形か長方形かを選ぶ
+SHAPE_MODES = ("triangle", "rectangle", "mixed")
+SHAPE_TYPE_GENE = 9   # mixed での形の遺伝子の位置（形6次元＋色3次元の直後）
 
 
 class triangleGA:
@@ -69,11 +72,22 @@ class triangleGA:
     SigmaStart = 0.16     # ガウス摂動の標準偏差の開始値（遺伝子は0〜1の範囲）
     SigmaEnd = 0.01       # 最終世代での標準偏差。開始値から世代に比例して線形に小さくする
     ImmigrantRate = 0.1   # 多様性維持のため、毎世代ランダムに作り直す子の割合
+    #
+    # shape_mode: 図形の種類
+    # - "triangle": 三角形のみ（従来どおり。遺伝子9次元）
+    # - "rectangle": 軸に平行な長方形のみ。形の6次元のうち先頭4次元（中心x, y, 半幅, 半高さ）を使う
+    # - "mixed": 遺伝子を1次元増やし（10次元）、その値が0.5未満なら三角形、0.5以上なら長方形
+    # 長方形1枚は三角形と同じく1枚と数える（面積の上限や形のパラメータ数は異なる）
+    ShapeMode = "triangle"
 
-    def __init__(self, Setting, loss="rmse", seed=None, output_root=None, operators="improved"):
+    def __init__(self, Setting, loss="rmse", seed=None, output_root=None, operators="improved",
+                 shape_mode="triangle"):
         if operators not in OPERATOR_NAMES:
             raise ValueError(f"未知の演算子です: {operators}（選択肢: {', '.join(OPERATOR_NAMES)}）")
+        if shape_mode not in SHAPE_MODES:
+            raise ValueError(f"未知の図形モードです: {shape_mode}（選択肢: {', '.join(SHAPE_MODES)}）")
         self.Operators = operators
+        self.ShapeMode = shape_mode
         self.Seed = seed
         if seed is not None:
             random.seed(seed)
@@ -95,6 +109,10 @@ class triangleGA:
         self.GenesShapeDimension = Setting[4]
         self.GenesColorDimension = Setting[5]
         self.GenesDimension = self.GenesShapeDimension + self.GenesColorDimension
+        if self.ShapeMode == "mixed":
+            if self.GenesDimension != SHAPE_TYPE_GENE:
+                raise ValueError("mixed は形6次元・色3次元の遺伝子を前提にしています")
+            self.GenesDimension += 1
         #画像サイズ
         self.w_aim = Setting[6]
         self.h_aim = Setting[7]
@@ -119,6 +137,9 @@ class triangleGA:
 
         if self.UsePrev and not hasattr(self, "json_loaded"):
             raise FileNotFoundError("再開する結果がありません: " + self.OutDir)
+        if self.UsePrev and self.json_loaded.get("shape_mode", "triangle") != self.ShapeMode:
+            raise ValueError("前回と図形モードが違うため再開できません: "
+                             f"{self.json_loaded.get('shape_mode', 'triangle')} → {self.ShapeMode}")
 
         print("\n GA start!! \n")
 
@@ -280,6 +301,7 @@ class triangleGA:
         jd["loss"] = self.LossName
         jd["loss_metadata"] = getattr(self.loss_func, "metadata", None)
         jd["operators"] = self.Operators
+        jd["shape_mode"] = self.ShapeMode
         jd["seed"] = self.Seed
         jd["image_path"] = self.ImgPath
         jd["use_prev"] = self.UsePrev
@@ -333,6 +355,13 @@ class triangleGA:
         return diff_list
 
 
+    def shape_of(self, genes):
+        """遺伝子が表す図形の種類（"triangle" か "rectangle"）。"""
+        if self.ShapeMode == "mixed":
+            return "triangle" if genes[SHAPE_TYPE_GENE] < 0.5 else "rectangle"
+        return self.ShapeMode
+
+    # 図形1枚（モードにより三角形か長方形）を不透明度0.5で重ねる。名前は従来のまま
     def make_triangle(self, img_origin, genes):
         img_tmp = copy.deepcopy(img_origin)
         
@@ -340,7 +369,10 @@ class triangleGA:
         colors = np.array([genes[6]*256, genes[7]*256, genes[8]*256])
         colors = colors.astype(int)
 
-        tmp = self.triangle(img_tmp, points, colors)
+        if self.shape_of(genes) == "rectangle":
+            tmp = self.rectangle(img_tmp, points, colors)
+        else:
+            tmp = self.triangle(img_tmp, points, colors)
         img_tmp = 0.5*tmp + 0.5*img_tmp 
         img_tmp = img_tmp.astype(int)
 
@@ -354,6 +386,14 @@ class triangleGA:
         pts = np.array([[points[0], points[1]], [points[0]+points[2], points[1]+points[3]], [points[0]+points[4], points[1]+points[5]]])
         cv2.fillConvexPoly(tmp, points=pts, color=(int(colors[0]), int(colors[1]), int(colors[2])))
 
+        return tmp
+
+    def rectangle(self, img_tmp, points, colors):
+        """中心 (points[0], points[1])、半幅 |points[2]|、半高さ |points[3]| の軸に平行な長方形。"""
+        tmp = copy.deepcopy(img_tmp).astype(np.uint8)
+        x, y, half_w, half_h = points[0], points[1], abs(points[2]), abs(points[3])
+        cv2.rectangle(tmp, (int(x - half_w), int(y - half_h)), (int(x + half_w), int(y + half_h)),
+                      (int(colors[0]), int(colors[1]), int(colors[2])), -1)
         return tmp
     
 
@@ -485,6 +525,8 @@ def parse_args(argv=None):
     parser.add_argument("--torch-threads", type=int, default=4)
     parser.add_argument("--operators", choices=OPERATOR_NAMES, default="improved",
                         help="交叉・突然変異（improved: 上位個体を親にしガウス摂動、legacy: 授業配布版のまま）")
+    parser.add_argument("--shape-mode", choices=SHAPE_MODES, default="triangle",
+                        help="図形（triangle: 三角形、rectangle: 軸平行の長方形、mixed: 遺伝子で三角形か長方形を選ぶ）")
     parser.add_argument("--use-prev", action="store_true", help="前回の結果（Out/<name>/）から再開する")
     parser.add_argument("--seed", type=int, help="乱数シード（指定すると同じ条件で再現可能）")
     parser.add_argument("--output-root", help="出力ルート（省略時は Out/）")
@@ -520,7 +562,7 @@ def main(argv=None):
                        batch_size=args.lpips_batch_size, threads=args.torch_threads,
                        mix_lambda=args.mix_lambda) if args.loss in PERCEPTUAL_OBJECTIVES else args.loss
     triangle_ga = triangleGA(Setting, loss=loss, seed=args.seed, output_root=output_root,
-                             operators=args.operators)
+                             operators=args.operators, shape_mode=args.shape_mode)
     triangle_ga.Start_GA()
 
 
