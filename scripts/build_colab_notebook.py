@@ -55,6 +55,8 @@ def build_sweep_notebook(install, setup, hybrid=False):
 
         グレースケール版を使う場合は `IMAGES` を
         `["img/pearl_earring_grayscale.png", "img/scream_grayscale.png"]` に変更します。
+        安田講堂（`img/yasuda_auditorium.jpg`、グレースケール版 `img/yasuda_auditorium_grayscale.png`）も内蔵しています。
+        横長（3:2）なので、使う場合は `WIDTH = 150`、`HEIGHT = 100` にすると縦横比を保てます。
 
         切断後も結果を残すには、Google Driveをマウントした上で `OUTPUT_ROOT` をDrive内のフォルダに変更してください。
         再開時は前と同じ設定で `RESUME_OUTPUT` に元の出力ディレクトリを指定します。
@@ -198,6 +200,8 @@ def configure_hybrid_notebook(cells):
         `LAMBDAS`、`GENERATION_COUNTS`、`TRIANGLE_COUNTS`、`SEEDS`、`IMAGES` の直積を実行します。
         λは重複のない0〜1の値、すべての世代数は `ELITE_COUNT` より大きい値にします。
         参照画像をグレースケールにしても、三角形の色は既存実装と同じRGBで探索します。
+        安田講堂（`img/yasuda_auditorium.jpg` / `img/yasuda_auditorium_grayscale.png`）も内蔵しています。
+        横長（3:2）なので、使う場合は `WIDTH = 150`、`HEIGHT = 100` にすると縦横比を保てます。
 
         途中結果を永続化する場合はDriveをマウントして `OUTPUT_ROOT` をDrive内に指定してください。
         同じ条件・ソース・ライブラリで `RESUME_OUTPUT` に元のフォルダを指定すると完了済み実験を再利用します。
@@ -307,7 +311,8 @@ def main():
     sources = {f"src/{name}": (ROOT / "src" / name).read_text(encoding="utf-8") for name in
                ("sample.py", "experiment.py", "lpips_loss.py", "hybrid_loss.py", "benchmark_lpips.py", "lpips_sweep.py")}
     images = {f"img/{name}": base64.b64encode((ROOT / "img" / name).read_bytes()).decode("ascii")
-              for name in ("pearl_earring.jpg", "scream.jpg", "pearl_earring_grayscale.png", "scream_grayscale.png")}
+              for name in ("pearl_earring.jpg", "scream.jpg", "yasuda_auditorium.jpg",
+                           "pearl_earring_grayscale.png", "scream_grayscale.png", "yasuda_auditorium_grayscale.png")}
     hashes = {path: hashlib.sha256(text.encode("utf-8")).hexdigest() for path, text in sources.items()}
     hashes.update({path: hashlib.sha256(base64.b64decode(data)).hexdigest() for path, data in images.items()})
     cells = [markdown("""
