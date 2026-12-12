@@ -16,7 +16,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from experiment import digest, make_figures, run_one, write_csv, write_json
-from sample import ROOT_DIR
+from sample import OPERATOR_NAMES, ROOT_DIR
 
 
 def parse_args(argv=None):
@@ -35,6 +35,8 @@ def parse_args(argv=None):
     p.add_argument("--lpips-net", choices=["alex", "vgg", "squeeze"], default="alex")
     p.add_argument("--lpips-batch-size", type=int, default=50)
     p.add_argument("--torch-threads", type=int, default=4)
+    p.add_argument("--operators", choices=OPERATOR_NAMES, default="improved",
+                   help="GA crossover/mutation: improved (elite parents, Gaussian mutation) or legacy (original)")
     p.add_argument("--population-ms", type=float, help="Measured render+score ms for one candidate population, for estimates only")
     p.add_argument("--output", help="New directory, or the original directory when --resume is used")
     p.add_argument("--resume", action="store_true", help="Reuse completed runs; restart interrupted runs from their seed")
@@ -256,7 +258,7 @@ def main(argv=None):
     packages = {p: importlib.metadata.version(p) for p in ("torch", "torchvision", "lpips", "numpy", "matplotlib", "pandas", "tqdm")}
     packages["opencv"] = cv2.__version__
     fixed = {name: getattr(args, name) for name in ("population", "elite_count", "width", "height", "device",
-                                                  "lpips_net", "lpips_batch_size", "torch_threads")}
+                                                  "lpips_net", "lpips_batch_size", "torch_threads", "operators")}
     spec = {"generations": args.generations, "shapes": args.shapes, "seeds": args.seeds,
             "images": [{"id": im["id"], "sha256": im["sha256"]} for im in images],
             "fixed": fixed, "source_sha256": {p.name: digest(p) for p in files}, "packages": packages}
