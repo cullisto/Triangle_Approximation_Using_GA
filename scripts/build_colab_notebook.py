@@ -72,6 +72,7 @@ def build_sweep_notebook(install, setup, hybrid=False):
         LPIPS_NET = "alex"
         LPIPS_BATCH_SIZE = 50
         TORCH_THREADS = 4
+        OPERATORS = "improved"  # 授業配布版の交叉・突然変異と比べる場合は "legacy"
         REMEASURE = False
         ESTIMATED_POPULATION_MS = 17.428717  # T4 / 100x100 / 50候補 / バッチ50の参考値
         OUTPUT_ROOT = "Out/lpips_sweeps"
@@ -113,7 +114,8 @@ def build_sweep_notebook(install, setup, hybrid=False):
                        "--population", str(POPULATION), "--elite-count", str(ELITE_COUNT),
                        "--width", str(WIDTH), "--height", str(HEIGHT), "--device", DEVICE,
                        "--lpips-net", LPIPS_NET, "--lpips-batch-size", str(LPIPS_BATCH_SIZE),
-                       "--torch-threads", str(TORCH_THREADS), "--output", str(sweep_output)]
+                       "--torch-threads", str(TORCH_THREADS), "--operators", OPERATORS,
+                       "--output", str(sweep_output)]
             if ESTIMATED_POPULATION_MS is not None:
                 command += ["--population-ms", str(ESTIMATED_POPULATION_MS)]
             if RESUME_OUTPUT:
@@ -215,6 +217,7 @@ def configure_hybrid_notebook(cells):
         LPIPS_NET = "alex"
         LPIPS_BATCH_SIZE = 50
         TORCH_THREADS = 4
+        OPERATORS = "improved"  # 授業配布版の交叉・突然変異と比べる場合は "legacy"
         REMEASURE = False
         ESTIMATED_POPULATION_MS = 17.428717  # LPIPS単独のT4参考値（混合RMSE項の追加コストは未計測）
         OUTPUT_ROOT = "Out/hybrid_sweeps"
@@ -244,7 +247,8 @@ def configure_hybrid_notebook(cells):
                        "--population", str(POPULATION), "--elite-count", str(ELITE_COUNT),
                        "--width", str(WIDTH), "--height", str(HEIGHT), "--device", DEVICE,
                        "--lpips-net", LPIPS_NET, "--lpips-batch-size", str(LPIPS_BATCH_SIZE),
-                       "--torch-threads", str(TORCH_THREADS), "--output", str(sweep_output)]
+                       "--torch-threads", str(TORCH_THREADS), "--operators", OPERATORS,
+                       "--output", str(sweep_output)]
             if ESTIMATED_POPULATION_MS is not None:
                 command += ["--population-ms", str(ESTIMATED_POPULATION_MS)]
             if RESUME_OUTPUT:
