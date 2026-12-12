@@ -19,12 +19,21 @@ uv run sample --img img/pearl_earring.jpg --loss mae --seed 0 --name PearlMAE
 これは乱数状態・集団全体を復元する厳密な中断再開ではありません。
 新規実行では `TotalGen` を0から数えます。
 
-## グレースケール版の参照画像
+## 参照画像
+
+| 画像 | 元画像 | グレースケール版 |
+| --- | --- | --- |
+| 真珠の耳飾りの少女 | `img/pearl_earring.jpg`（1280×1516画素） | `img/pearl_earring_grayscale.png` |
+| ムンクの叫び | `img/scream.jpg`（1280×1589画素） | `img/scream_grayscale.png` |
+| 東京大学安田講堂 | `img/yasuda_auditorium.jpg`（360×240画素） | `img/yasuda_auditorium_grayscale.png` |
+
+安田講堂は直線の多い建築物で、授業資料でも三角形近似がうまくいかない例として挙げられています。
+横長（3:2）なので、実行時は `--width 150 --height 100` などで縦横比を保つことを勧めます。
+`experiment.py` と `lpips_sweep.py` は全画像に同じ幅・高さを使うため、縦横比の違う画像は別々に実行してください。
+
+### グレースケール版
 
 元画像と同じ解像度の8ビット・グレースケールPNGを用意しています。
-
-- `img/pearl_earring_grayscale.png`（1280×1516画素）
-- `img/scream_grayscale.png`（1280×1589画素）
 
 OpenCVの `COLOR_BGR2GRAY` で変換し、PNGとして可逆圧縮しています。
 実験では画像読み込み時にRGBの3チャンネルに展開されるため、そのままLPIPSの入力として使えます。
@@ -35,9 +44,11 @@ IMAGES = ["img/pearl_earring_grayscale.png", "img/scream_grayscale.png"]
 ```
 
 元画像から再生成する場合は、次を実行してからColabノートブックを再生成します。
+引数なしでは少女と叫びを変換します。画像を指定すると、その画像だけを変換します。
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/create_grayscale_images.py
+.\.venv\Scripts\python.exe scripts/create_grayscale_images.py img/yasuda_auditorium.jpg
 .\.venv\Scripts\python.exe scripts/build_colab_notebook.py
 ```
 
