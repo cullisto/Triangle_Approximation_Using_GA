@@ -108,7 +108,7 @@ def plot_curves(output, image, rows, penalties):
             axes[1, column].axhline(penalty, color="gray", linewidth=0.8, linestyle=":")
             axes[1, column].text(1, penalty, f" c={penalty:g}", va="bottom", fontsize=8, color="gray")
         axes[0, column].set(title=f"{image} / optimized for {loss.upper()}", xlabel="shapes n",
-                            ylabel=f"{loss.upper()} after n triangles")
+                            ylabel=f"{loss.upper()} after n shapes")
         axes[1, column].set(title=f"error decrease per shape ({window}-shape moving average)",
                             xlabel="shapes n", ylabel=f"-dL/dn ({loss.upper()} per shape)", yscale="log")
         axes[0, column].grid(alpha=0.3)
