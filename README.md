@@ -71,6 +71,24 @@ uv run sample --img img/pearl_earring.jpg --loss mae --seed 0 --name PearlMAE
 横長（3:2）なので、実行時は `--width 150 --height 100` などで縦横比を保つことを勧めます。
 `experiment.py` と `lpips_sweep.py` は全画像に同じ幅・高さを使うため、縦横比の違う画像は別々に実行してください。
 
+### 追加の参照画像
+
+画像の性質（なめらかな色の変化・規則的な模様・2値・直線の多い建築物など）によって近似のしやすさや LPIPS の効果が変わるかを調べるための画像です。
+
+| 画像 | ファイル（画素数） |
+| --- | --- |
+| 黒猫のシルエット（2値） | `img/cat_binary.jpg`（306×360） |
+| 積乱雲 | `img/cumulonimbus.jpg`（638×480） |
+| グラデーション | `img/gradation.jpg`（632×316） |
+| モナ・リザ | `img/mona_lisa.jpg`（365×547） |
+| 睡蓮の絵画 | `img/mone.jpg`（516×387） |
+| 水玉模様 | `img/polca_dots.jpg`（554×554） |
+| 高層ビル | `img/structure.jpg`（452×678） |
+| 凱旋門 | `img/triumphal_arch.jpg`（547×365） |
+| 風車 | `img/windmill.jpg`（387×516） |
+
+縦横比が 1:1 でない画像は、`--width`・`--height` で縦横比を保って実行してください（例：グラデーションは `--width 141 --height 71`）。
+
 ### グレースケール版
 
 元画像と同じ解像度の8ビット・グレースケールPNGを用意しています。
