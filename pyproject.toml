@@ -14,6 +14,9 @@ dependencies = [
 
 [project.optional-dependencies]
 perceptual = ["lpips==0.1.4"]
+iec = [
+    "ipywidgets>=8.1.9",
+]
 
 [project.scripts]
 sample = "sample:main"
