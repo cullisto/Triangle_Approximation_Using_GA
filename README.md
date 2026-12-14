@@ -441,3 +441,76 @@ IMAGES = ["img/pearl_earring_grayscale.png"]
 
 検証では混合式・不正λの拒否に加え、同一シードでλ=0とRMSE、λ=1とLPIPSの全体の解が一致すること、
 λごとの集計・保存・完了結果の再利用、およびColab内蔵ソースの一致を確認します。
+
+## 対話型進化（IEC）：好みの作風を選ぶ
+
+LPIPSは「人が似ていると判断するか」を測る距離で、人が美しいと感じるかは測りません。
+そこで、人が作品を選び、その選択でGAを進める対話型進化（IEC）を用意しました。
+
+三角形の遺伝子（100枚×9次元）を人が直接選ぶのは負担が大きすぎます。
+そこで、三角形の配置はこれまでの実験の解（もとになる解）をそのまま使い、人は次の作風の遺伝子だけを進化させます。
+
+| 遺伝子 | 範囲 | GAでの値 | 見た目への効き方 |
+| --- | --- | --- | --- |
+| もとになる解 | 少女・叫びで各18個 | — | λ = 0・0.03・0.05・0.1 の解と、長方形・混在の解（それぞれ3シード） |
+| `shape_fraction` | 0.1〜1 | 1 | 先頭の何割の図形を描くか（抽象度） |
+| `alpha` | 0.2〜0.9 | 0.5 | 図形の不透明度 |
+| `saturation` | 0〜2 | 1 | 彩度 |
+| `contrast` | 0.5〜1.5 | 1 | コントラスト（128を中心） |
+| `shrink` | 0.4〜1 | 1 | 図形を中心に向かって縮める（隙間ができる） |
+| `background` | 0〜255 | 128 | 背景の灰色の明るさ |
+
+λ ≥ 0.25 の解は絵が崩れすぎているため、候補に入れていません。
+GAでの値の組み合わせで描くと、GAの出力と画素単位で一致します（テストで確認）。
+描き直すだけで探索は要らないため、9枚の絵がすぐに表示されます。
+
+1世代では9枚を見せ、参加者が気に入ったものを1〜3枚選びます。
+次の世代は、選ばれた個体（そのまま残す）、ランダムな個体1つ、選ばれた個体どうしの子で作ります。
+子は一様交叉と突然変異で作ります。突然変異は確率0.5、標準偏差は0.15から0.05へ減らし、もとになる解は確率0.15で入れ替えます。
+表示する位置は毎世代並べ替えます。絵は2枚で、それぞれ10世代選びます。順番は参加者ごとにランダムです。
+
+### 参加者に試してもらう
+
+[`notebooks/iec_colab.ipynb`](notebooks/iec_colab.ipynb) を参加者に渡します。
+Colabで「すべてのセルを実行」すると画面が出て、名前を入れて始められます。GPUも追加のインストールも要りません。
+終わると記録（JSON）がダウンロードされるので、送ってもらいます。
+
+手元のJupyterで試す場合は ipywidgets を入れてください。
+
+```powershell
+uv pip install ipywidgets
+```
+
+```python
+import sys; sys.path.insert(0, "src")
+import iec, iec_ui
+app = iec_ui.IECApp(iec.load_bases("data/iec_bases.json"), ["pearl_earring", "scream"])
+app.show()
+```
+
+もとになる解は `data/iec_bases.json` にまとめてあります。実験が増えたら、次のコマンドで作り直し、ノートブックも作り直してください（`scripts/build_colab_notebook.py`）。
+λ が `--lambda-below`（既定 0.25）以上の解は入れません。
+
+```powershell
+.\.venv\Scripts\python.exe src/iec.py export --images pearl_earring scream --sweeps Out/lpips_sweeps/hybrid_sweep Out/lpips_sweeps/hybrid_sweep_lambda_small --experiments Out/experiments/shape_rectangle_pearl_scream Out/experiments/shape_mixed_pearl_scream
+```
+
+### 記録の分析
+
+```powershell
+.\.venv\Scripts\python.exe src/iec_analysis.py Out/iec/logs --output Out/iec/analysis
+```
+
+各世代の選択を「選んだ絵 ＞ 選ばなかった絵」の一対比較に分けて、次を出します。
+
+- `evaluation.csv`
+  - `rmse_agreement` / `lpips_agreement`：選んだ絵の方が元の絵に近かった（RMSE・LPIPSが小さかった）割合です。0.5ならその指標は好みを表していません。p値は二項検定です。同じ世代の対は絵を共有しているので、p値は甘めになります。
+  - 好みのモデルの正解率：学習に使った対（`fit_accuracy`）、学習に使わなかった世代（`held_out_generation_accuracy`）、もう1枚の絵（`train_*_test_*`）、他の参加者のモデル（`model_of_*`）で測ります。
+- `coefficients.csv` / `coefficients.png`：好みのモデル（Bradley–Terry、L2正則化つきのロジスティック回帰）の重みです。特徴量を標準化しているので、1標準偏差あたりの重みとして比べられます。特徴量は、作風の値、もとになる解（λ、長方形、混在）、元の絵とのRMSE・LPIPS、エッジの量、色の鮮やかさ（Hasler–Süsstrunk）、明るさです。
+- `favorites.png`：各参加者が最後の世代で選んだ絵です。
+- `pictures.csv` / `pairs.csv`：表示した絵の特徴量と、一対比較の特徴量の差です。
+
+LPIPSの計算には torch と lpips が要ります。無い場合は `--no-lpips` を付けてください。
+
+好みの分かっている仮想の参加者で、分析が好みを取り出せることを確かめています（`iec_analysis.simulate_log`、`tests/test_iec.py`）。
+彩度の高い絵を好む参加者では彩度の重みが最大になり、元の絵に近い絵を好む参加者ではRMSEの重みが負になり、RMSEの小さい方を選んだ割合も0.7を超えました。

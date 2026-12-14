@@ -2,6 +2,7 @@
 
 import base64
 import copy
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -19,13 +20,13 @@ def code(text):
             "source": textwrap.dedent(text).strip().splitlines(True)}
 
 
-def save_notebook(cells, filename):
+def save_notebook(cells, filename, gpu=True):
     cells[2]["metadata"] = {"cellView": "form", "collapsed": True}
     for index, cell in enumerate(cells):
         cell["id"] = f"cell-{index:02d}"
     notebook = {"nbformat": 4, "nbformat_minor": 5,
                 "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
-                             "language_info": {"name": "python"}, "accelerator": "GPU"}, "cells": cells}
+                             "language_info": {"name": "python"}, **({"accelerator": "GPU"} if gpu else {})}, "cells": cells}
     destination = ROOT / "notebooks" / filename
     destination.parent.mkdir(exist_ok=True)
     destination.write_text(json.dumps(notebook, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -459,6 +460,101 @@ if torch.cuda.is_available():
     save_notebook(cells, "lpips_colab.ipynb")
     build_sweep_notebook(cells[1], cells[2])
     build_sweep_notebook(cells[1], cells[2], hybrid=True)
+    build_iec_notebook()
+
+
+IEC_IMAGES = ("pearl_earring.jpg", "scream.jpg")
+
+
+def build_iec_notebook():
+    """Notebook for participants of the interactive evolution (no GPU, no installs)."""
+    sources = {f"src/{name}": (ROOT / "src" / name).read_text(encoding="utf-8") for name in ("iec.py", "iec_ui.py")}
+    images = {f"img/{name}": base64.b64encode((ROOT / "img" / name).read_bytes()).decode("ascii") for name in IEC_IMAGES}
+    bases = (ROOT / "data" / "iec_bases.json").read_bytes()
+    hashes = {path: hashlib.sha256(text.encode("utf-8")).hexdigest() for path, text in sources.items()}
+    hashes.update({path: hashlib.sha256(base64.b64decode(data)).hexdigest() for path, data in images.items()})
+    hashes["data/iec_bases.json"] = hashlib.sha256(bases).hexdigest()
+    bases_gzip = base64.b64encode(gzip.compress(bases, mtime=0)).decode("ascii")
+    setup = """# @title 準備（このセルは中身を見なくて構いません）
+import base64, gzip, hashlib, json, os, random, sys
+from pathlib import Path
+workspace = Path("/content/triangle_iec_workspace") if Path("/content").is_dir() else Path.cwd() / "triangle_iec_workspace"
+workspace.mkdir(parents=True, exist_ok=True)
+"""
+    setup += "sources = " + repr(sources) + "\n"
+    setup += "images = " + repr(images) + "\n"
+    setup += "bases_gzip = " + repr(bases_gzip) + "\n"
+    setup += "bundled_sha256 = " + repr(hashes) + "\n"
+    setup += """for relative, text in sources.items():
+    path = workspace / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline=chr(10))
+for relative, data in images.items():
+    path = workspace / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(base64.b64decode(data))
+(workspace / "data").mkdir(exist_ok=True)
+(workspace / "data/iec_bases.json").write_bytes(gzip.decompress(base64.b64decode(bases_gzip)))
+for relative, expected in bundled_sha256.items():
+    assert hashlib.sha256((workspace / relative).read_bytes()).hexdigest() == expected, relative
+os.chdir(workspace)
+sys.path.insert(0, str(workspace / "src"))
+import iec, iec_ui
+bases = iec.load_bases("data/iec_bases.json")
+print("準備ができました。")
+"""
+    cells = [markdown("""
+        # 三角形の作品を選ぶ実験（対話型進化）
+
+        名画を三角形などの図形で描いた作品が、1画面に9枚表示されます。
+        **作品として美しい・好きだと思うものを1〜3枚**選んで「次の世代へ」を押してください。
+        選んだ作品をもとに次の9枚が作られ、だんだんあなたの好みに近づいていきます。
+        元の絵に似ているかどうかは気にしなくて構いません。
+
+        - 絵は2枚で、それぞれ10回選びます（全部で10分ほど）。
+        - 上のメニューの「ランタイム」→「すべてのセルを実行」で始められます。GPUは不要です。
+        - 記録されるのは、入力した名前（ニックネームで構いません）、表示された作品、選んだ作品、選ぶのにかかった時間だけです。
+        """), code("""
+        # 動作確認：Colabには必要なライブラリが入っています
+        import cv2, numpy, ipywidgets
+        print("OK")
+        """)]
+    cells += [code(setup), markdown("""
+        ## 設定
+
+        実験する人が変更する場所です。参加する方はそのまま実行してください。
+        絵の順番は参加者ごとにランダムに決まります。
+        """), code("""
+        IMAGES = ["pearl_earring", "scream"]
+        GENERATIONS = 10        # 1枚の絵で選ぶ回数
+        POPULATION = 9          # 1画面の作品数
+        MAX_SELECTED = 3        # 1回に選べる最大枚数
+        SHOW_TARGET = True      # 元の絵を横に表示する
+        image_order = random.sample(IMAGES, len(IMAGES))
+        """), markdown("""
+        ## 実験
+
+        名前を入力して「開始」を押してください。終わると「終了です」と表示されます。
+        """), code("""
+        app = iec_ui.IECApp(bases, image_order, log_dir="iec_logs", generations=GENERATIONS, population=POPULATION,
+                            max_selected=MAX_SELECTED, show_target=SHOW_TARGET)
+        app.show()
+        """), markdown("""
+        ## 記録のダウンロード
+
+        「終了です」と表示されたら、次のセルを実行してください。記録のファイル（JSON）がダウンロードされるので、実験をお願いした人に送ってください。
+        """), code("""
+        if app.saved_path is None:
+            print("まだ終わっていません。上の実験を最後まで進めてください。")
+        else:
+            print("記録:", app.saved_path)
+            try:
+                from google.colab import files
+                files.download(str(app.saved_path))
+            except ImportError:
+                pass
+        """)]
+    save_notebook(cells, "iec_colab.ipynb", gpu=False)
 
 
 if __name__ == "__main__":
