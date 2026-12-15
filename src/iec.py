@@ -33,16 +33,20 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 SHAPE_TYPE_GENE = 9
 
 # name, low, high, default (the GA's own rendering)
+# Ranges are kept narrow enough that a picture stays recognisable: drawn uniformly over wider ranges
+# (0.1-1, 0.2-0.9, 0-2, 0.5-1.5, 0.4-1, 0-255) the median RMSE was 2.4-2.7x the GA solution's.
 STYLE_PARAMS = (
-    ("shape_fraction", 0.1, 1.0, 1.0),
-    ("alpha", 0.2, 0.9, 0.5),
-    ("saturation", 0.0, 2.0, 1.0),
-    ("contrast", 0.5, 1.5, 1.0),
-    ("shrink", 0.4, 1.0, 1.0),
-    ("background", 0.0, 255.0, 128.0),
+    ("shape_fraction", 0.5, 1.0, 1.0),
+    ("alpha", 0.35, 0.75, 0.5),
+    ("saturation", 0.5, 1.5, 1.0),
+    ("contrast", 0.8, 1.2, 1.0),
+    ("shrink", 0.85, 1.0, 1.0),
+    ("background", 64.0, 192.0, 128.0),
 )
 STYLE_NAMES = tuple(name for name, *_ in STYLE_PARAMS)
 DEFAULT_STYLE = {name: default for name, _, _, default in STYLE_PARAMS}
+DEFAULT_UNIT = np.array([(default - low) / (high - low) for _, low, high, default in STYLE_PARAMS])
+INITIAL_SIGMA = 0.25   # spread (in the unit genome) of new styles around DEFAULT_UNIT
 
 
 def round_half_up(values):
@@ -132,13 +136,15 @@ class Evolution:
     """Elitist GA driven by a person's choice of 1..max_selected favorites per generation."""
 
     def __init__(self, base_count, rng, population=9, max_selected=3, immigrants=1,
-                 sigma_start=0.15, sigma_end=0.05, mutation_rate=0.5, base_mutation_rate=0.15, generations=10):
+                 sigma_start=0.15, sigma_end=0.05, mutation_rate=0.5, base_mutation_rate=0.15, generations=10,
+                 initial_sigma=INITIAL_SIGMA):
         if population < max_selected + immigrants + 1:
             raise ValueError("population too small for the elites and immigrants")
         self.base_count, self.rng, self.population = base_count, rng, population
         self.max_selected, self.immigrants, self.generations = max_selected, immigrants, generations
         self.sigma_start, self.sigma_end = sigma_start, sigma_end
         self.mutation_rate, self.base_mutation_rate = mutation_rate, base_mutation_rate
+        self.initial_sigma = initial_sigma
         self.next_id = 0
 
     def new(self, base, style, origin, parents=()):
@@ -147,8 +153,10 @@ class Evolution:
         return individual
 
     def random_individual(self, origin, base=None):
+        """A new style near the GA's own (the default), so that new pictures start recognisable."""
         base = self.rng.integers(self.base_count) if base is None else base
-        return self.new(base, self.rng.random(len(STYLE_PARAMS)), origin)
+        style = np.clip(self.rng.normal(DEFAULT_UNIT, self.initial_sigma), 0.0, 1.0)
+        return self.new(base, style, origin)
 
     def initial(self):
         bases = self.rng.permutation(self.base_count)[:self.population]
@@ -195,7 +203,8 @@ class Session:
         self.log = {"format": 1, "participant": participant, "seed": self.seed, "image_order": self.image_order,
                     "population": population, "generations": generations, "max_selected": max_selected,
                     "instruction": instruction, "show_target": show_target,
-                    "style_params": [list(p) for p in STYLE_PARAMS], "bases_sha256": bases.get("sha256"),
+                    "style_params": [list(p) for p in STYLE_PARAMS], "initial_sigma": INITIAL_SIGMA,
+                    "bases_sha256": bases.get("sha256"),
                     "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "finished": None, "rounds": []}
         self.image_index, self.generation = 0, 0
         self.start_image()

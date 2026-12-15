@@ -48,8 +48,13 @@ class FeatureTable:
     def __init__(self, bases, lpips=None):
         self.bases, self.lpips, self.rows, self.targets = bases, lpips, {}, {}
 
+    @staticmethod
+    def params(shown):
+        """Parameter values as shown: logs record them, so logs made with other ranges still read correctly."""
+        return shown.get("params") or iec.decode_style(shown["style"])
+
     def key(self, image_id, shown):
-        return image_id, shown["base"], tuple(shown["style"])
+        return image_id, shown["base"], tuple(sorted(self.params(shown).items()))
 
     def add(self, image_id, shown):
         key = self.key(image_id, shown)
@@ -59,9 +64,9 @@ class FeatureTable:
         base = image["bases"][shown["base"]]
         if image_id not in self.targets:
             self.targets[image_id] = iec.load_target(image)
-        individual = iec.Individual(shown["id"], shown["base"], shown["style"], shown.get("origin", ""))
-        picture = iec.render_individual(self.bases, image_id, individual)
-        row = {**iec.decode_style(shown["style"]), "lambda": base["lambda"],
+        params = self.params(shown)
+        picture = iec.render(base["genes"], base["shape_mode"], image["width"], image["height"], params)
+        row = {**params, "lambda": base["lambda"],
                "rectangle": float(base["shape_mode"] == "rectangle"), "mixed": float(base["shape_mode"] == "mixed"),
                **picture_features(picture, self.targets[image_id]), "lpips": np.nan,
                "image": image_id, "base_id": base["id"]}

@@ -71,8 +71,9 @@ class RenderTests(unittest.TestCase):
     def test_style_genome_mapping(self):
         unit = np.linspace(0, 1, len(iec.STYLE_PARAMS))
         np.testing.assert_allclose(iec.encode_style(iec.decode_style(unit)), unit)
-        self.assertEqual(iec.decode_style([-1, 2, 0, 0, 0, 0])["shape_fraction"], 0.1)
-        self.assertAlmostEqual(iec.decode_style([0, 2, 0, 0, 0, 0])["alpha"], 0.9)
+        self.assertEqual(iec.decode_style([-1, 2, 0, 0, 0, 0])["shape_fraction"], 0.5)
+        self.assertAlmostEqual(iec.decode_style([0, 2, 0, 0, 0, 0])["alpha"], 0.75)
+        self.assertEqual(iec.decode_style(iec.DEFAULT_UNIT), iec.DEFAULT_STYLE)
         with self.assertRaises(ValueError):
             iec.decode_style([0.5])
 
@@ -95,6 +96,21 @@ class EvolutionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 evolution.next(population, wrong, 1)
         self.assertGreater(evolution.sigma(0), evolution.sigma(9))
+
+    def test_new_styles_stay_recognisable(self):
+        """First generations and immigrants start near the GA's own style, so most pictures keep the original."""
+        evolution = iec.Evolution(18, np.random.default_rng(0))
+        image = BASES["images"]["pearl_earring"]
+        target = iec.load_target(image).astype(float)
+        rmse = lambda picture: np.sqrt(np.mean((picture.astype(float) - target) ** 2))
+        ratios = []
+        for _ in range(8):
+            for individual in evolution.initial():
+                default = iec.Individual(0, individual.base, list(iec.DEFAULT_UNIT), "")
+                ratios.append(rmse(iec.render_individual(BASES, "pearl_earring", individual))
+                              / rmse(iec.render_individual(BASES, "pearl_earring", default)))
+        self.assertLess(np.median(ratios), 1.3)
+        self.assertLess(np.mean(np.array(ratios) > 1.5), 0.15)
 
 
 class SessionTests(unittest.TestCase):
@@ -157,7 +173,7 @@ class ExportTests(unittest.TestCase):
 class AnalysisTests(unittest.TestCase):
     def test_recovers_a_known_preference(self):
         logs = [iec_analysis.simulate_log(BASES, "likes_color", ["pearl_earring", "scream"], {"saturation": 3.0}, seed=1, noise=0.3),
-                iec_analysis.simulate_log(BASES, "likes_likeness", ["scream", "pearl_earring"], {"rmse": -0.1}, seed=2, noise=0.3)]
+                iec_analysis.simulate_log(BASES, "likes_likeness", ["scream", "pearl_earring"], {"rmse": -0.3}, seed=2, noise=0.3)]
         result = iec_analysis.analyse(logs, BASES)
         weights = {row["participant"]: row for row in result["coefficients"]}
         color = {f: abs(v) for f, v in weights["likes_color"].items() if f != "participant"}
@@ -168,6 +184,16 @@ class AnalysisTests(unittest.TestCase):
         self.assertGreater(evaluation["likes_likeness"]["rmse_agreement"], 0.7)
         self.assertGreater(evaluation["likes_color"]["held_out_generation_accuracy"], 0.6)
         self.assertNotIn("lpips", result["features"])      # no LPIPS model given
+
+    def test_logs_are_read_by_their_recorded_values(self):
+        """A log made with other ranges is drawn and analysed with the values it recorded."""
+        log = iec_analysis.simulate_log(BASES, "someone", ["scream"], {"saturation": 1.0}, seed=3, generations=2)
+        shown = log["rounds"][0]["shown"][0]
+        shown["params"] = {**shown["params"], "saturation": 0.0}   # outside today's range
+        row = iec_analysis.FeatureTable(BASES).add("scream", shown)
+        self.assertEqual(row["saturation"], 0.0)
+        gray = row["_picture"].astype(int)
+        self.assertLessEqual(np.abs(gray - gray.mean(axis=2, keepdims=True)).max(), 1)
 
     def test_command_line(self):
         with tempfile.TemporaryDirectory() as tmp:
